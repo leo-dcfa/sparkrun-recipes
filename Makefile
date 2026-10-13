@@ -484,27 +484,29 @@ RUN := $(SPARKRUN) run --cluster $(CLUSTER)
 # The worker node (node_1), addressed over the cluster link the way sparkrun does.
 WORKER ?= 10.100.200.1
 
-# 3-node lanes (2026-09-29): the Gigabyte AI TOP ATOM (aitopatom-4b9d, GB10) is rank 2.
-# CX7 directed ring, each node's Port0 -> the next node's Port1:
-#   spark-f31f P0 -> atom P1   10.100.210.0/24 (+ .211 on the second PCIe function)
-#   atom P0 -> spark-d306 P1   10.100.220.0/24 (+ .221)
-#   spark-d306 P0 -> f31f P1   10.100.200.0/24 (+ .201) = the 2-node link, same IPs as before
-# The netplan (MTU 9000, plus host routes so every fabric IP answers from every node) is
-# /home/leo/cx7-ring.sh on each node. flush/cache-flusher take WORKERS; the 3-node
-# targets pass both workers.
-WORKER2 ?= 10.100.210.3
+# 4-node lanes (2026-10-13): a switchless CX7 ring, f31f -> d306 -> atom -> d23e -> f31f:
+#   spark-f31f P1 <-> spark-d306 P0       10.100.200.0/24 (+ .201 on the second PCIe function) = the 2-node link
+#   spark-d306 P1 <-> aitopatom-4b9d P1   10.100.220.0/24 (+ .221)
+#   aitopatom-4b9d P0 <-> spark-d23e P1   10.100.230.0/24 (+ .231)
+#   spark-d23e P0 <-> spark-f31f P0       10.100.210.0/24 (+ .211)
+# Host octet d306 .1, f31f .2, atom .3, d23e .4. The atom is ACROSS the ring from the head (no cable): reach it on
+# its ring0 address 10.100.0.3, routed through d306 (every node has ring0 = 10.100.0.<octet>/32, the bootstrap
+# address while the LAN ports are unplugged). Netplan, routes and the DOCKER-USER forward rule: /home/leo/cx7-ring4.sh
+# on each node. TP3 is gone: on a ring of four no three nodes are all cabled to each other. flush/cache-flusher take
+# WORKERS; the 4-node targets pass all three workers.
+WORKER2 ?= 10.100.0.3
+WORKER3 ?= 10.100.210.4
 WORKERS ?= $(WORKER)
-WORKERS3 := $(WORKER) $(WORKER2)
+WORKERS4 := $(WORKER) $(WORKER2) $(WORKER3)
 
-.PHONY: help glm-full glm-full-nfs glm-full-prepare glm-full-dry glm-full-status logs-glm-full stop-glm-full deepseek deepseek-sparkrun ds41 ds41-status logs-ds41 stop-ds41 glm-exl3 glm-exl3-ablit glm-exl3-ablit-fetch glm-exl3-ablit-check qwen38fn qwen38fn-sglang qwen-flash qwen-flash-no-thinking qwen-flash-sync \
+.PHONY: help deepseek deepseek-sparkrun ds41 ds41-status logs-ds41 stop-ds41 glm-exl3 glm-exl3-ablit glm-exl3-ablit-fetch glm-exl3-ablit-check qwen38fn qwen38fn-sglang qwen-flash qwen-flash-no-thinking qwen-flash-sync \
         mimo mimo-vllm mimo-vllm-sync mimo-vllm-sync-weights \
         deepseek-dry qwen38fn-dry qwen-flash-dry mimo-dry mimo-vllm-dry \
         stop stop-deepseek stop-glm-exl3 stop-qwen38fn stop-qwen38fn-sglang stop-qwen-flash stop-mimo stop-mimo-vllm \
         status logs logs-glm-exl3 logs-qwen-flash logs-mimo logs-mimo-vllm list flush patch-sparkrun cache-flusher stop-cache-flusher \
-        glm-exl3-tp3 glm-exl3-tp3-status stop-glm-exl3-tp3 logs-glm-exl3-tp3 \
-        deepseek-tp3 deepseek-tp3-prepare deepseek-tp3-env stop-deepseek-tp3 flush3 cache-flusher3 free-nfs \
-        ds41x3 ds41x3-build ds41x3-pack ds41x3-status logs-ds41x3 stop-ds41x3 \
-        glm-tf glm-tf-status logs-glm-tf stop-glm-tf glm-tf-tp3 glm-tf-tp3-dry glm-tf-tp3-status stop-glm-tf-tp3
+        flush4 cache-flusher4 d23e-free stop-qwen38fn-single \
+        ds41x4 ds41x4-pack ds41x4-doctor ds41x4-status logs-ds41x4 stop-ds41x4 \
+        glm-tf glm-tf-status logs-glm-tf stop-glm-tf glm-tf-tp4 glm-tf-tp4-dry glm-tf-tp4-status logs-glm-tf-tp4 stop-glm-tf-tp4
 # (qwen38fn, qwen38fn-dry, logs-qwen38fn left out on purpose: parked 2026-09-08, see the MiaAI block)
 
 help: ## Show this help
@@ -626,155 +628,103 @@ mimo-vllm-sync-weights: ## Copy the 166 GiB MiMo checkpoint to the worker over t
 	ssh -o BatchMode=yes -o ConnectTimeout=10 $(WORKER) 'mkdir -p $(MIMO26_VLLM_MODEL)'
 	rsync -a --exclude .cache --info=progress2 $(MIMO26_VLLM_MODEL)/ $(WORKER):$(MIMO26_VLLM_MODEL)/
 
-## --- 3-node lanes: spark-f31f + spark-d306 + aitopatom-4b9d ---------------
+## --- TensorFold GLM, 2-node: spark-f31f + spark-d306 ------------------------
 #
-# One workload at a time across the whole ring: stop the 2-node lane first.
-# Only two kits have a TP=3 path (checked 2026-09-29): MiaAI's GLM EXL3
-# (start-tp3.sh) and MiaAI's DS4 DSpark (start-tp3.sh). Qwen Flash-Next, MiMo
-# and DS4.1 EXL3 are 2-node kits, and every tonyd2wild kit is TP2/TP4 — their
-# head/KV/expert counts do not divide by 3. Both lanes serve on :8000 under
-# their own name (…-tp3), so the dashboard and LiteLLM tell them apart.
-
-# MiMo's exporter (mimo26-nfs) holds the head's kernel nfsd, and GLM's
-# files/nfs-share.sh only adopts glm53-nfs / vllm-fn-nfs / glm53fp8-nfs /
-# dsv41-nfs, so it would start a second nfsd and fail. Drop MiMo's while MiMo
-# is not serving; stop-glm-exl3-tp3 drops glm53-nfs again, so `make mimo`
-# recreates its own exporter exactly as before.
-free-nfs:
-	@if docker ps --format '{{.Names}}' | grep -qx 'mimo26-tp2-head'; then echo "MiMo is serving: make stop-mimo first" >&2; exit 1; fi
-	@docker rm -f mimo26-nfs >/dev/null 2>&1 && echo "removed mimo26-nfs (make mimo recreates it)" || true
-
-# .env.tp3 in the kit (LEO 2026-09-29 comments): ranks 10.100.200.2 / .200.1 /
-# .210.3, dual-port CX7 pins on every rank, bootstrap on enP7s7, NFS_SHARE=1
-# (one 164 GiB copy; also dodges MiaAI #287), 40 GiB KV pin, 1M ctx, :8000.
-glm-exl3-tp3: flush3 cache-flusher3 free-nfs ## Launch GLM-5.3-Flash EXL3 on THREE nodes (MiaAI start-tp3.sh: TP=3 + EP, 1M ctx, served glm-5.3-flash-exl3-tp3)
-	cd $(GLM_EXL3_DIR) && ./start-tp3.sh start
-
-glm-exl3-tp3-status: ## Status of the 3-node GLM lane
-	cd $(GLM_EXL3_DIR) && ./start-tp3.sh status
-
-logs-glm-exl3-tp3: ## Tail the 3-node GLM head container
-	cd $(GLM_EXL3_DIR) && ./start-tp3.sh logs
-
-stop-glm-exl3-tp3: ## Stop the 3-node GLM lane (all three ranks) and its NFS exporter
-	-cd $(GLM_EXL3_DIR) && ./start-tp3.sh stop
-	-docker rm -f glm53-nfs 2>/dev/null
-
-# DS4 reads ONE env file (ENV_FILE overrides it). The 3-node lane runs from a
-# generated .env.dspark.tp3 = .env.dspark with tools/ds4-tp3.env's keys
-# replaced, so .env.dspark stays the single source of truth.
-DS4_TP3_ENV := $(DEEPSEEK_MIAAI_DIR)/.env.dspark.tp3
-
-deepseek-tp3-env:
-	@python3 tools/env-overlay.py $(DEEPSEEK_MIAAI_DIR)/.env.dspark tools/ds4-tp3.env $(DS4_TP3_ENV)
-
-deepseek-tp3-prepare: deepseek-tp3-env ## One-time for 3-node DeepSeek: verify/fill the checkpoint + image on both workers (DSPARK_WORKER_HF_NFS=0)
-	cd $(DEEPSEEK_MIAAI_DIR) && ENV_FILE=$(DS4_TP3_ENV) ./prepare-dspark-model-cache.sh --yes
-
-deepseek-tp3: flush3 cache-flusher3 deepseek-tp3-env ## Launch DeepSeek-V4-Flash-Vision-Exp + DSpark on THREE nodes (MiaAI start-tp3.sh, 8->9 group pad, served deepseek-v4-flash-vision-exp-tp3)
-	cd $(DEEPSEEK_MIAAI_DIR) && ENV_FILE=$(DS4_TP3_ENV) ./start-tp3.sh
-
-stop-deepseek-tp3: deepseek-tp3-env ## Stop the 3-node DeepSeek lane (all three ranks)
-	-cd $(DEEPSEEK_MIAAI_DIR) && ENV_FILE=$(DS4_TP3_ENV) ./stop-deepseek-v4-flash-dspark.sh
-
-# GLM-5.3-Flash on TensorFold: MiaAI-Lab/GLM-5.3-Flash-EXL3-2x-DGX-Sparks-TensorFold @ ed026ef
-# (Apache-2.0; TensorFold v0.5.0 + 52 patches; the DFlash2 draft it loads is CC BY-NC-ND), cloned
-# 2026-10-01 as ~/src/glm53-tensorfold-miaai. TWO nodes only (TensorFold runs GLM on exactly two
-# ranks): head f31f + worker d306 over 10.100.200.0/24. scripts/local.sh points it at the
-# brandonmusic TR3 4bpw snapshot both nodes already hold (the kit default is MiaAI byte-identical
-# mirror) and sets PREPARE=0; the prebuilt GHCR image (v0.5.0-cefe8bf45d07) was pulled by hand on
-# both nodes and tagged tensorfold-glm53:v0.5.0. API 0.0.0.0:8888 with NO auth; jspark3-api-guard
-# (nft on f31f, outlived JSpark3 itself) covers it. Served GLM-5.3-Flash-EXL3, 1M ctx, 4 requests at once,
-# FP8 KV, 4-bit dense trunk; thinking on by default (no effort = max).
+# GLM-5.3-Flash on TensorFold: MiaAI-Lab/GLM-5.3-Flash-EXL3-2x-DGX-Sparks-TensorFold (main), ~/src/glm53-tensorfold-miaai:
+# TensorFold v0.6.0 + the kit's patches, checkpoint Mia-AiLab/GLM-5.3-Flash-EXL3-4bpw-TensorFold @ 078455ff, DFlash2
+# drafts (CC BY-NC-ND 4.0). Head f31f + worker d306 over link C (10.100.200.0/24, scripts/local.sh). API 0.0.0.0:8888
+# with NO auth; jspark3-api-guard (nft on f31f) covers it. Served GLM-5.3-Flash-EXL3, 1M ctx, FP8 KV; thinking on by
+# default (no effort = max; LiteLLM pins high).
 GLM_TF_DIR := $(HOME)/src/glm53-tensorfold-miaai
 
 glm-tf: flush cache-flusher ## Launch GLM-5.3-Flash on TensorFold (MiaAI kit, 2-node, :8888, 1M ctx, served GLM-5.3-Flash-EXL3)
 	cd $(GLM_TF_DIR) && ./start.sh
 
-glm-tf-status: ## Is the TensorFold GLM lane serving (2 or 3 ranks)?
+glm-tf-status: ## Is the 2-node TensorFold GLM lane serving?
 	@docker ps --filter name=glm53-flash-tf --format "head:   {{.Names}} {{.Status}}"; ssh -o BatchMode=yes $(WORKER) docker ps --filter name=glm53-flash-tf --format "\"worker: {{.Names}} {{.Status}}\""
-	@ssh -o BatchMode=yes -o ConnectTimeout=5 $(WORKER2) docker ps --filter name=glm53-flash-tf --format "\"worker2: {{.Names}} {{.Status}}\"" 2>/dev/null || true
 
-logs-glm-tf: ## Tail the TensorFold GLM rank-0 container
+logs-glm-tf: ## Tail the TensorFold GLM rank-0 container (2- or 4-node: same container name)
 	docker logs -f --tail 200 glm53-flash-tf
 
-stop-glm-tf: ## Stop the TensorFold GLM lane (2- or 3-node: the kit stop.sh stops every configured worker)
+stop-glm-tf: ## Stop the 2-node TensorFold GLM lane
 	-cd $(GLM_TF_DIR) && ./stop.sh
 
-# 3 Sparks (kit v1.4, 2026-10-03, EXPERIMENTAL upstream): start-tp3.sh = start.sh with TP=3, the TP-N engine from the
-# kit's patches 0066-0068 (TensorFold v0.6.0 itself serves two ranks), same image as 2-node. scripts/local.sh: WORKER2 =
-# the Atom (10.100.210.3), MASTER_ADDR 10.100.200.2, SOCKET_IFNAME enP7s7, and only at TP=3 KV_POOL_GIB 27 (upstream's
-# measured value, not the default 32) + SERVED_NAME GLM-5.3-Flash-EXL3-TP3. Same container name and :8888 as glm-tf, so
-# stop-glm-tf / logs-glm-tf serve both. COMM=nccl (start-tp3.sh's default); weights copied to every worker.
-glm-tf-tp3: flush3 cache-flusher3 ## Launch GLM-5.3-Flash on TensorFold on THREE nodes (MiaAI kit v1.4 start-tp3.sh, experimental, :8888, 1M ctx, served GLM-5.3-Flash-EXL3-TP3)
-	cd $(GLM_TF_DIR) && ./start-tp3.sh
+## --- 4-node lanes: f31f + d306 + atom + d23e (switchless ring) --------------
+#
+# One workload at a time across the whole ring: stop any 2-node lane first. The 3-node lanes (glm-exl3-tp3,
+# deepseek-tp3, glm-tf-tp3, glm-full, ds41x3) were removed 2026-10-13 when d23e joined: a ring of four has no triangle.
+# spark-d23e also serves Qwen3.8 Flash-Next on its own (~/src/qwen38fn-single-tensorfold-miaai there, LiteLLM
+# qwen3.8-flash-next-tensorfold-single); a 4-node lane needs that GPU, so flush4 refuses while it runs.
+QWEN_SINGLE_CONTAINER := qwen38-flash-next-tf
 
-glm-tf-tp3-dry: ## Print every rank's docker command and the links found for the 3-node TensorFold lane (DRY_RUN=1, changes nothing)
-	cd $(GLM_TF_DIR) && DRY_RUN=1 ./start-tp3.sh
+d23e-free:
+	@if ssh -o BatchMode=yes -o ConnectTimeout=10 $(WORKER3) docker ps --format '{{.Names}}' | grep -qx '$(QWEN_SINGLE_CONTAINER)'; then \
+	  echo "spark-d23e is serving Qwen3.8 Flash-Next on its own: make stop-qwen38fn-single first" >&2; exit 1; fi
 
-glm-tf-tp3-status: glm-tf-status ## Status of the 3-node TensorFold lane (all three ranks)
+stop-qwen38fn-single: ## Stop d23e's standalone Qwen3.8 Flash-Next lane (frees d23e for the 4-node lanes)
+	-ssh -o BatchMode=yes -o ConnectTimeout=10 $(WORKER3) 'cd ~/src/qwen38fn-single-tensorfold-miaai && ./stop.sh'
 
-stop-glm-tf-tp3: stop-glm-tf ## Stop the 3-node TensorFold lane (all three ranks)
+flush4: d23e-free ## flush on all four nodes (the 4-node lanes' prerequisite; refuses while d23e serves Qwen on its own)
+	@$(MAKE) --no-print-directory flush WORKERS="$(WORKERS4)"
 
-# FULL GLM-5.3 (not Flash) on TensorFold, THREE nodes only: MiaAI-Lab/GLM-5.3-EXL3-3x-DGX-Sparks-TensorFold @ 885f5c8
-# (cloned 2026-10-05, reviewed: patches 0001-0068 = the Flash kit's, 0100-0141 engine-only). Checkpoint
-# Mia-AiLab/GLM-5.3-EXL3-2.75bpw-TensorFold @ 2d747d0e (272.7 GiB, pinned in scripts/local.sh: the kit floats on main),
-# HEAD ONLY: workers read their shares from the head over NFS (CX7 links), via the GLM EXL3 kit's glm53-nfs exporter
-# (HF cache ro, NFSv4 root fsid=0 -> NFS_PATH=/, clients d306 + Atom only), started with the lane and stopped with it.
-# Image tensorfold-glm53-full:v0.6.0 = FAST build on the Flash image digest (the full GHCR package is private: PULL=0).
-# Exclusive: ~85 GiB weights a rank. :8888 (jspark3-api-guard), served GLM-5.3-EXL3, 499,712 ctx fp4 KV CP=1, 1 request.
-GLM_FULL_DIR := $(HOME)/src/glm53full-tensorfold-miaai
+cache-flusher4: ## cache-flusher on all four nodes
+	@$(MAKE) --no-print-directory cache-flusher WORKERS="$(WORKERS4)"
 
-glm-full-nfs: free-nfs
-	@docker start glm53-nfs >/dev/null 2>&1 && echo "glm53-nfs exporting ~/.cache/huggingface (ro) to d306 + Atom" || { echo "glm53-nfs container missing: recreate it from the GLM EXL3 kit" >&2; exit 1; }
+# GLM-5.3-Flash on TensorFold, FOUR nodes: the kit's upstream tp4 branch (d220030, EXPERIMENTAL upstream, reviewed
+# 2026-10-13), cloned on its own as ~/src/glm53-tensorfold-miaai-tp4 so the 2-node lane keeps main. It is v1.10 + ten
+# TP2-4 patches (0098-0109: the RoCE all-gather relayed round the ring, split-prefill exchanges round it, own-row DSA
+# front, micro-batches, decode side stream); it lacks main's later BadAd84 kernels and FILL_ROWS.
+# start-tp4-switchless.sh = start.sh with TP=4 COMM=roce FABRIC_EXPECT=ring: it finds the ring from the shared subnets
+# and refuses workers out of ring order. scripts/local.sh: WORKER d306 (link C), WORKER2 the atom (across: its ring0
+# 10.100.0.3), WORKER3 d23e (link D), MASTER_ADDR/SOCKET_IFNAME on ring0, its own IMAGE tag
+# (tensorfold-glm53:v0.6.0-tp4, so the 2-node lane's image is untouched) and SERVED_NAME GLM-5.3-Flash-EXL3-TP4.
+# Same container name (glm53-flash-tf) and :8888 as glm-tf. Kit defaults: 8 at once, KV pool 32 GiB, DFlash2.
+GLM_TF4_DIR := $(HOME)/src/glm53-tensorfold-miaai-tp4
 
-glm-full-prepare: glm-full-nfs ## One-time / new-patches setup for full GLM-5.3: image on every Spark, 273 GiB download (head), NFS mounts, kernels
-	cd $(GLM_FULL_DIR) && PULL=0 scripts/prepare.sh
+glm-tf-tp4: flush4 cache-flusher4 ## Launch GLM-5.3-Flash on TensorFold on FOUR nodes (tp4 branch, switchless ring, experimental, :8888, 1M ctx, served GLM-5.3-Flash-EXL3-TP4)
+	cd $(GLM_TF4_DIR) && ./start-tp4-switchless.sh
 
-glm-full: flush3 cache-flusher3 glm-full-nfs ## Launch FULL GLM-5.3 on TensorFold (MiaAI kit, THREE nodes, :8888, 499,712 ctx, served GLM-5.3-EXL3)
-	cd $(GLM_FULL_DIR) && PULL=0 ./start.sh
+glm-tf-tp4-dry: ## Print the ring found and every rank's docker command for the 4-node TensorFold lane (DRY_RUN=1; writes only NCCL graph files)
+	cd $(GLM_TF4_DIR) && DRY_RUN=1 ./start-tp4-switchless.sh
 
-glm-full-dry: ## Print every rank's docker command for the full GLM-5.3 lane (DRY_RUN=1, changes nothing)
-	cd $(GLM_FULL_DIR) && DRY_RUN=1 PULL=0 ./start.sh
+glm-tf-tp4-status: ## Is the 4-node TensorFold lane serving (all four ranks)?
+	@docker ps --filter name=glm53-flash-tf --format "f31f: {{.Names}} {{.Status}} {{.Image}}"
+	@for w in $(WORKERS4); do ssh -o BatchMode=yes -o ConnectTimeout=5 $$w "docker ps --filter name=glm53-flash-tf --format '$$w: {{.Names}} {{.Status}} {{.Image}}'"; done
 
-glm-full-status: ## Is the full GLM-5.3 lane serving (3 ranks)?
-	@docker ps --filter name=glm53-full-tf --format "head:    {{.Names}} {{.Status}}"; ssh -o BatchMode=yes $(WORKER) docker ps --filter name=glm53-full-tf --format "\"worker:  {{.Names}} {{.Status}}\""
-	@ssh -o BatchMode=yes -o ConnectTimeout=5 $(WORKER2) docker ps --filter name=glm53-full-tf --format "\"worker2: {{.Names}} {{.Status}}\"" 2>/dev/null || true
+logs-glm-tf-tp4: logs-glm-tf ## Tail the 4-node TensorFold rank-0 container
 
-logs-glm-full: ## Tail the full GLM-5.3 rank-0 container
-	docker logs -f --tail 200 glm53-full-tf
+stop-glm-tf-tp4: ## Stop the 4-node TensorFold lane (the tp4 clone's stop.sh: all four ranks)
+	-cd $(GLM_TF4_DIR) && ./stop.sh
 
-stop-glm-full: ## Stop the full GLM-5.3 lane (all three ranks) and its NFS exporter
-	-cd $(GLM_FULL_DIR) && ./stop.sh
-	-docker stop glm53-nfs >/dev/null 2>&1
+# DeepSeek-V4.1-Flash NATIVE weights on FOUR nodes: MiaAI-Lab/DeepSeek-v4.1-Flash-DGX-Sparks @ cad252b (SGLang, AGPL-3.0;
+# weights MIT), ~/src/ds41-sglang-miaai, its TP4 profile: start-tp4.sh = start.sh with .env.tp4 (= .env.tp4.example +
+# a LEO block at the end that wins), state-tp4/, logs-tp4/. Switchless ring: NCCL_SWITCHLESS_RING_ONLY=1 with a
+# patched NCCL 2.30.7 (FujitsuPolycom/sparkring dual-PCI-domain patch, built by ~/src/build-nccl-ring.sh, identical
+# ~/nccl-2.30.7 on all four nodes, bind-mounted over the image's pip NCCL), NCCL ring in rank order f31f -> d306 ->
+# atom -> d23e, bootstrap (Gloo, NCCL socket, DIST_INIT_ADDR) on ring0. The 3-node build of the base overlay image,
+# tagged dsv41-4x-spark:local (d23e got it by docker save | load), EP_SIZE=2; full local checkpoint on every node
+# (NFS_SHARE=0, workers through the dsv41-local-weights bind volume); Engram rows r?of4 in ~/dsv41-engram; 1M ctx,
+# 8M-token KV pin, 16 running requests, :8000 behind API_KEY. HAZARD (as before): the kit's stop removes containers by
+# the SUBSTRING dsv41-, which includes the 2-node EXL3 lane's dsv41-exl3-*; only ever one lane runs.
+DS41X4_DIR := $(HOME)/src/ds41-sglang-miaai
 
-# DeepSeek-V4.1-Flash NATIVE weights on three nodes: MiaAI-Lab/DeepSeek-v4.1-Flash-DGX-Sparks
-# @ cad252b (SGLang, AGPL-3.0; weights MIT), cloned 2026-09-29 as ~/src/ds41-sglang-miaai.
-# Full local checkpoint on every node (NFS_SHARE=0: its exporter would fight mimo26-nfs /
-# glm53-nfs for the head's nfsd), workers via the dsv41-local-weights bind volume; Engram
-# rows packed per rank to ~/dsv41-engram (r?of3, beside the EXL3 lane's r?of2). 256K ctx,
-# :8000, API_KEY in the kit's .env. HAZARD: the kit's stop.sh removes containers matching
-# the SUBSTRING dsv41- — that includes the 2-node DS4.1 EXL3 lane's dsv41-exl3-*. Harmless
-# while only one lane runs; never call it with the EXL3 lane up.
-DS41X3_DIR := $(HOME)/src/ds41-sglang-miaai
+ds41x4-pack: ## One-time/after a TP or weights change: pack each rank's Engram rows (r?of4, ~50 GB/node) to NVMe on all four nodes
+	cd $(DS41X4_DIR) && ./start-tp4.sh pack
 
-ds41x3-build: ## One-time/after a pull: build the DS4.1 3-node SGLang overlay image on every node (pulls the pinned base)
-	cd $(DS41X3_DIR) && ./start.sh build
+ds41x4-doctor: ## Preflight the DS4.1 4-node ring lane (ssh, docker, IB ports + common GID, patched NCCL, weights, images; launches nothing)
+	cd $(DS41X4_DIR) && ./start-tp4.sh doctor
 
-ds41x3-pack: ## One-time/after a TP or weights change: pack each rank's Engram rows to NVMe (~10 min, ~63 GiB/node)
-	cd $(DS41X3_DIR) && ./start.sh pack
+ds41x4: flush4 cache-flusher4 ## Launch DeepSeek-V4.1-Flash native on FOUR nodes (MiaAI SGLang kit start-tp4.sh, switchless ring, TP4/EP2, 1M ctx, served deepseek-v4.1-flash; boot ~13 min)
+	cd $(DS41X4_DIR) && ./start-tp4.sh serve
 
-ds41x3: flush3 cache-flusher3 ## Launch DeepSeek-V4.1-Flash native on THREE nodes (MiaAI SGLang kit, TP3, 256K ctx, served deepseek-v4.1-flash; boot ~13 min)
-	cd $(DS41X3_DIR) && ./start.sh serve
+ds41x4-status: ## Status of the DS4.1 4-node lane
+	cd $(DS41X4_DIR) && ./start-tp4.sh status
 
-ds41x3-status: ## Status of the DS4.1 3-node lane
-	cd $(DS41X3_DIR) && ./start.sh status
+logs-ds41x4: ## Tail the DS4.1 4-node head container
+	cd $(DS41X4_DIR) && ./start-tp4.sh logs
 
-logs-ds41x3: ## Tail the DS4.1 3-node head container
-	cd $(DS41X3_DIR) && ./start.sh logs
-
-stop-ds41x3: ## Stop the DS4.1 3-node lane (kit stop.sh; see the substring hazard above)
-	-cd $(DS41X3_DIR) && ./stop.sh
+stop-ds41x4: ## Stop the DS4.1 4-node lane (all four ranks; see the substring hazard above)
+	-cd $(DS41X4_DIR) && ./start-tp4.sh stop
 
 ## --- dry-run / VRAM fit estimate (no launch) ------------------------------
 
@@ -838,20 +788,11 @@ cache-flusher: ## Run tonyd2wild's page-cache flusher on the head + WORKERS for 
 
 stop-cache-flusher: ## Stop the page-cache flusher on every node (it also exits by itself after 25 min)
 	-[ -f $(HOME)/.cache_flusher.pid ] && kill $$(cat $(HOME)/.cache_flusher.pid) 2>/dev/null; true
-	-for w in $(WORKERS3); do ssh -o BatchMode=yes -o ConnectTimeout=10 $$w '[ -f ~/.cache_flusher.pid ] && kill $$(cat ~/.cache_flusher.pid) 2>/dev/null; true'; done
+	-for w in $(WORKERS4); do ssh -o BatchMode=yes -o ConnectTimeout=10 $$w '[ -f ~/.cache_flusher.pid ] && kill $$(cat ~/.cache_flusher.pid) 2>/dev/null; true'; done
 
-flush3: ## flush on all three nodes (the 3-node lanes' prerequisite)
-	@$(MAKE) --no-print-directory flush WORKERS="$(WORKERS3)"
-
-cache-flusher3: ## cache-flusher on all three nodes
-	@$(MAKE) --no-print-directory cache-flusher WORKERS="$(WORKERS3)"
-
-stop: ## Stop all workloads on the cluster (sparkrun lanes + the Qwen, qwen-flash, GLM-EXL3, GLM TensorFold, DeepSeek and both MiMo kits, 2- and 3-node)
+stop: ## Stop all workloads on the cluster (sparkrun lanes + the Qwen, qwen-flash, GLM-EXL3, GLM TensorFold, DeepSeek and both MiMo kits, 2- and 4-node; not d23e's standalone Qwen)
 	$(SPARKRUN) stop --all --cluster $(CLUSTER)
 	-cd $(DEEPSEEK_MIAAI_DIR) && ./stop-deepseek-v4-flash-dspark.sh
-	-[ -f $(DS4_TP3_ENV) ] && cd $(DEEPSEEK_MIAAI_DIR) && ENV_FILE=$(DS4_TP3_ENV) ./stop-deepseek-v4-flash-dspark.sh
-	-cd $(GLM_EXL3_DIR) && [ -f .env.tp3 ] && ./start-tp3.sh stop
-	-cd $(DS41X3_DIR) && [ -f .env ] && ./stop.sh
 	-cd $(DS41_DIR) && ./start.sh stop
 	-cd $(QWEN38FN_DIR) && ./stop.sh
 	-cd $(GLM_EXL3_DIR) && set -a && . ./.env && set +a && ./start.sh stop
@@ -861,7 +802,8 @@ stop: ## Stop all workloads on the cluster (sparkrun lanes + the Qwen, qwen-flas
 	-ssh -o BatchMode=yes -o ConnectTimeout=10 $(WORKER) docker rm -f vllm_mimo 2>/dev/null
 	-cd $(MIMO26_DIR) && ./stop.sh --no-wait
 	-cd $(GLM_TF_DIR) && ./stop.sh
-	-cd $(GLM_FULL_DIR) && ./stop.sh
+	-cd $(GLM_TF4_DIR) && ./stop.sh
+	-cd $(DS41X4_DIR) && [ -f .env.tp4 ] && ./start-tp4.sh stop
 	-$(MAKE) --no-print-directory stop-cache-flusher
 
 stop-deepseek: ## Stop the DeepSeek lane (MiaAI kit; also clears the sparkrun rollback lane)
@@ -903,7 +845,8 @@ status: ## Show running sparkrun containers (+ the vllm-fn / qwen-flash / glm53-
 	@ssh -o BatchMode=yes -o ConnectTimeout=5 $(WORKER) "docker ps --filter name=mimo26-tp2-worker --format 'mimo (worker): {{.Status}}  {{.Image}}'" 2>/dev/null || true
 	@docker ps --filter name=vllm_mimo --format 'mimo-vllm (head):   {{.Status}}  {{.Image}}' 2>/dev/null || true
 	@ssh -o BatchMode=yes -o ConnectTimeout=5 $(WORKER) "docker ps --filter name=vllm_mimo --format 'mimo-vllm (worker): {{.Status}}  {{.Image}}'" 2>/dev/null || true
-	@ssh -o BatchMode=yes -o ConnectTimeout=5 $(WORKER2) "docker ps --format '{{.Names}} (worker2): {{.Status}}  {{.Image}}'" 2>/dev/null || true
+	@ssh -o BatchMode=yes -o ConnectTimeout=5 $(WORKER2) "docker ps --format '{{.Names}} (worker2, atom): {{.Status}}  {{.Image}}'" 2>/dev/null || true
+	@ssh -o BatchMode=yes -o ConnectTimeout=5 $(WORKER3) "docker ps --format '{{.Names}} (worker3, d23e): {{.Status}}  {{.Image}}'" 2>/dev/null || true
 
 logs: ## Tail the running workload's logs (or a specific one: make logs TARGET=<job-id|recipe>)
 	@target="$(TARGET)"; \
