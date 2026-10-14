@@ -726,9 +726,9 @@ logs-ds41x4: ## Tail the DS4.1 4-node head container
 stop-ds41x4: ## Stop the DS4.1 4-node lane (all four ranks; see the substring hazard above)
 	-cd $(DS41X4_DIR) && ./start-tp4.sh stop
 
-# FULL GLM-5.3 (MoE 256 experts, MLA + sparse indexer, MTP) on gr8, FOUR nodes: kindlingai/gr8 @ d9188e3 (from-scratch
-# CUDA engine, no vLLM/NCCL; reviewed 2026-10-14), ~/src/gr8-kindlingai on all four, run through its Docker image
-# pinned by digest (= ghcr.io/kindlingai/gr8:sha-d9188e3) in docker/.env, which also pins the exlr8 release
+# FULL GLM-5.3 (MoE 256 experts, MLA + sparse indexer, MTP) on gr8, FOUR nodes: kindlingai/gr8 @ bc0b5a2 (from-scratch
+# CUDA engine, no vLLM/NCCL; reviewed 2026-10-14, bc0b5a2 2026-10-15), ~/src/gr8-kindlingai on all four, run through its Docker image
+# pinned by digest (= ghcr.io/kindlingai/gr8:sha-bc0b5a2, SLSA-attested) in docker/.env, which also pins the exlr8 release
 # (kindlingai/glm-5.3-exlr8-k2-k3-k4, `home` 3.25 bpw experts) and the DFlash2 drafter (CC BY-NC-ND 4.0) by commit.
 # SHAPE=ring, PEERS = the ring0 addresses in ring order (f31f head, d306, atom, d23e). gr8 wants each box's f0 cabled
 # to the next box's f1; links C and B put f31f's and d306's next neighbour on f1, so their .env sets RING_DEVS flipped
