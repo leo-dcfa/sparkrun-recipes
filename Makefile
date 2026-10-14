@@ -726,6 +726,45 @@ logs-ds41x4: ## Tail the DS4.1 4-node head container
 stop-ds41x4: ## Stop the DS4.1 4-node lane (all four ranks; see the substring hazard above)
 	-cd $(DS41X4_DIR) && ./start-tp4.sh stop
 
+# FULL GLM-5.3 (MoE 256 experts, MLA + sparse indexer, MTP) on gr8, FOUR nodes: kindlingai/gr8 @ d9188e3 (from-scratch
+# CUDA engine, no vLLM/NCCL; reviewed 2026-10-14), ~/src/gr8-kindlingai on all four, run through its Docker image
+# pinned by digest (= ghcr.io/kindlingai/gr8:sha-d9188e3) in docker/.env, which also pins the exlr8 release
+# (kindlingai/glm-5.3-exlr8-k2-k3-k4, `home` 3.25 bpw experts) and the DFlash2 drafter (CC BY-NC-ND 4.0) by commit.
+# SHAPE=ring, PEERS = the ring0 addresses in ring order (f31f head, d306, atom, d23e). gr8 wants each box's f0 cabled
+# to the next box's f1; links C and B put f31f's and d306's next neighbour on f1, so their .env sets RING_DEVS flipped
+# (a per-box option). Each box runs one container (`gr8`, host network, uid 1000, IPC_LOCK only) holding one rank; the
+# head serves the OpenAI API on :8100 (served name glm-5.3). Model parts live in the `gr8_cache` docker volume
+# (~90 GB per box), logs in `gr8_home`. The container restarts itself when a rank fails; `glm53 down` stops all four.
+GR8_DIR := $(HOME)/src/gr8-kindlingai
+GR8_COMPOSE := docker compose -f docker/compose.yaml
+GR8_HOSTS := $(WORKERS4)
+
+gr8-tp4-prepare: ## Fetch each box's part of the gr8 model (~90 GB per box, resumable; no boot, runs beside a serving lane)
+	cd $(GR8_DIR) && $(GR8_COMPOSE) run --rm -T gr8 prepare > $(HOME)/bench/gr8-prepare-$$(hostname).log 2>&1 & \
+	for w in $(GR8_HOSTS); do ssh -o BatchMode=yes -o ConnectTimeout=10 $$w 'cd ~/src/gr8-kindlingai && $(GR8_COMPOSE) run --rm -T gr8 prepare > ~/bench/gr8-prepare-$$(hostname).log 2>&1' & done; \
+	wait; tail -n 3 $(HOME)/bench/gr8-prepare-$$(hostname).log; \
+	for w in $(GR8_HOSTS); do ssh -o BatchMode=yes $$w 'tail -n 3 ~/bench/gr8-prepare-$$(hostname).log'; done
+
+gr8-tp4-check: ## What would stop each box's gr8 boot (gr8's own checks; launches nothing)
+	cd $(GR8_DIR) && $(GR8_COMPOSE) run --rm -T gr8 check
+	for w in $(GR8_HOSTS); do ssh -o BatchMode=yes -o ConnectTimeout=10 $$w 'cd ~/src/gr8-kindlingai && $(GR8_COMPOSE) run --rm -T gr8 check' || exit 1; done
+
+gr8-tp4: flush4 cache-flusher4 ## Launch FULL GLM-5.3 on gr8 on FOUR nodes (Docker, switchless ring, :8100, ~310K ctx, 8 at once, served glm-5.3; boot ~1-5 min from a warm cache)
+	cd $(GR8_DIR) && $(GR8_COMPOSE) up -d
+	for w in $(GR8_HOSTS); do ssh -o BatchMode=yes -o ConnectTimeout=10 $$w 'cd ~/src/gr8-kindlingai && $(GR8_COMPOSE) up -d' || exit 1; done
+	@echo "gr8 booting on all four; make gr8-tp4-status (serving when the head's /health answers), make logs-gr8-tp4"
+
+gr8-tp4-status: ## Every gr8 box's state, engine and MemAvailable, and the head's front end and /health
+	cd $(GR8_DIR) && $(GR8_COMPOSE) exec -T gr8 /opt/gr8/gr8 glm53 status
+
+logs-gr8-tp4: ## Follow the head's gr8 supervisor log
+	cd $(GR8_DIR) && $(GR8_COMPOSE) logs -f --tail 200
+
+stop-gr8-tp4: ## Stop gr8 on all four nodes (glm53 down, then remove the exited containers; the model volumes stay)
+	-cd $(GR8_DIR) && $(GR8_COMPOSE) exec -T gr8 /opt/gr8/gr8 glm53 down
+	-cd $(GR8_DIR) && $(GR8_COMPOSE) down
+	-for w in $(GR8_HOSTS); do ssh -o BatchMode=yes -o ConnectTimeout=10 $$w 'cd ~/src/gr8-kindlingai && $(GR8_COMPOSE) down'; done
+
 ## --- dry-run / VRAM fit estimate (no launch) ------------------------------
 
 deepseek-dry: ## Estimate VRAM/context fit for DeepSeek-V4-Flash-Vision-Exp + DSpark
@@ -790,7 +829,7 @@ stop-cache-flusher: ## Stop the page-cache flusher on every node (it also exits 
 	-[ -f $(HOME)/.cache_flusher.pid ] && kill $$(cat $(HOME)/.cache_flusher.pid) 2>/dev/null; true
 	-for w in $(WORKERS4); do ssh -o BatchMode=yes -o ConnectTimeout=10 $$w '[ -f ~/.cache_flusher.pid ] && kill $$(cat ~/.cache_flusher.pid) 2>/dev/null; true'; done
 
-stop: ## Stop all workloads on the cluster (sparkrun lanes + the Qwen, qwen-flash, GLM-EXL3, GLM TensorFold, DeepSeek and both MiMo kits, 2- and 4-node; not d23e's standalone Qwen)
+stop: ## Stop all workloads on the cluster (sparkrun lanes + the Qwen, qwen-flash, GLM-EXL3, GLM TensorFold, DeepSeek and both MiMo kits, gr8, 2- and 4-node; not d23e's standalone Qwen)
 	$(SPARKRUN) stop --all --cluster $(CLUSTER)
 	-cd $(DEEPSEEK_MIAAI_DIR) && ./stop-deepseek-v4-flash-dspark.sh
 	-cd $(DS41_DIR) && ./start.sh stop
@@ -804,6 +843,7 @@ stop: ## Stop all workloads on the cluster (sparkrun lanes + the Qwen, qwen-flas
 	-cd $(GLM_TF_DIR) && ./stop.sh
 	-cd $(GLM_TF4_DIR) && ./stop.sh
 	-cd $(DS41X4_DIR) && [ -f .env.tp4 ] && ./start-tp4.sh stop
+	-$(MAKE) --no-print-directory stop-gr8-tp4
 	-$(MAKE) --no-print-directory stop-cache-flusher
 
 stop-deepseek: ## Stop the DeepSeek lane (MiaAI kit; also clears the sparkrun rollback lane)
