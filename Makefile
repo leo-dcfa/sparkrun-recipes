@@ -1,18 +1,15 @@
 # Makefile — convenience wrappers around `sparkrun run` for the recipes Leo runs
 # day-to-day on the 2x DGX Spark (GB10) homelab.
 #
-# make deepseek                         # launch DeepSeek-V4-Flash-Vision-Exp + DSpark MTP=6, NVFP4 KV, 1M ctx (MiaAI-Lab kit, NOT sparkrun)
-# make deepseek-sparkrun                # ROLLBACK lane: the tonyd2wild sparkrun recipe this replaced (k=5, 12 seqs)
-# make ds41                             # launch DeepSeek-V4.1-Flash EXL3 2.9bpw (MiaAI-Lab kit, 552B, text-only, 600K ctx) -- NEEDS WEIGHTS, see below
+# make ds41                            # launch DeepSeek-V4.1-Flash EXL3 2.9bpw (MiaAI-Lab kit, 552B, text-only, 600K ctx) -- NEEDS WEIGHTS, see below
 # make glm-exl3                         # launch GLM-5.3-Flash EXL3 4bpw + DFlash2 k=7, 850K ctx (MiaAI-Lab kit, NOT sparkrun) — the GLM 5.3 lane
 # make qwen38fn                         # launch Qwen3.8-Flash-Next NVFP4 (MiaAI kit, nvidia ckpt, fp8 KV, YaRN 1M ctx) — the qwen-flash lane
 # make qwen-flash                       # launch Qwen3.8-Flash-Next NVFP4 (nvidia ckpt), tonyd2wild vLLM TP2 SPEED lane, 262K ctx, thinking ON (2-node, NOT sparkrun)
 # make qwen-flash-no-thinking           # same lane, enable_thinking false server-side
 # make mimo                             # launch MiMo-V2.6-Flash-RL (Xiaomi 309B-A15B omni, MiaAI-Lab SGLang TP2/EP2 kit, MXFP4 experts, fp8 KV, 1M ctx, DFlash k=8; NOT sparkrun)
 # make mimo-vllm                        # ROLLBACK lane: tonyd2wild's vLLM TP2 + DFlash k=7 kit this replaced (300K ctx, thinking OFF server-side)
-# make deepseek MAX_MODEL_LEN=500000    # override context length
-# make deepseek-dry                     # VRAM/fit estimate, no launch
-# make stop                             # stop everything on the cluster
+# make mimo-vllm MAX_MODEL_LEN=500000   # override context length
+# make stop                            # stop everything on the cluster
 #
 # Recipes are registry-qualified (@registry/name); resolved via the enabled
 # sparkrun registries — no local checkout needed.
@@ -21,14 +18,16 @@ SPARKRUN ?= sparkrun
 CLUSTER  ?= leo-azl-2node
 
 # sparkrun lives in ~/.local/bin, which non-interactive shells (e.g.
-# `ssh spark-f31f make -C sparkrun-recipes deepseek`) don't have on PATH — without
+# `ssh spark-f31f make -C sparkrun-recipes glm-tf`) don't have on PATH — without
 # this, make dies with the unhelpful "make: sparkrun: No such file or directory".
 export PATH := $(HOME)/.local/bin:$(PATH)
 
 # Registry-qualified recipe identifiers.
-# (Pre-0731 DeepSeek lanes retired 2026-08-19 — the old arena recipe and
-#  `make deepseek-dspark` + its MiaAI compose fallback; 0731 is the only DeepSeek
-# lane now. Recipes archived in git history.)
+# (DeepSeek-V4-Flash retired 2026-10-17 at Leo's request ("remove ds4 flash please"): `make deepseek`
+#  (Vision-Exp + DSpark MTP on MiaAI-Lab's kit, ~/src/miaai-ds4-dspark), its rollback `make deepseek-sparkrun`
+#  (tonyd2wild's recipe), `deepseek-dry`, `stop-deepseek` and the `make stop` hook, with the recipes, mods and
+#  Dockerfiles only they used. The pre-0731 lanes went 2026-08-19, 0731 2026-09-01. All in git history; the
+#  clones' site files are in ~/src/.retired/ds4-flash-site-20261017.tgz. DeepSeek V4.1 is the DeepSeek here now.)
 # (MiniMax-M2.7 retired 2026-08-29 — was @official/minimax-m2.7-nvfp4-vllm; Leo stopped using it.)
 # (MiniMax-M3 REAP25 retired 2026-07-24 — was @experimental/minimax-m3-v0-nvfp4-2x-reap25.)
 # (Spark Qwen lanes retired 2026-07-24 — were @official/qwen3.6-27b-fp8-mtp-vllm
@@ -42,62 +41,8 @@ export PATH := $(HOME)/.local/bin:$(PATH)
 #  the targets are in git history. LiteLLM entries removed the same day.)
 
 # Local recipes (this repo) — run by file path, no registry needed.
-# DeepSeek-V4-Flash-Vision-Exp (native image input) + DSpark — tonyd2wild's
-# vision port, adopted 2026-09-01 from the vision-exp-default branch of the
-# (renamed) upstream repo. Same LM as 0731 with a 3-layer drafter (k=5)
-# and the ViT+aligner running inside vLLM; image vllm-dspark-runtime:
-# dspark-nvfp4-vision-exp is built on BOTH nodes with
-# docker/Dockerfile.dspark-vision-exp, then -p5 on top of it with
-# docker/Dockerfile.dspark-vision-exp-p5. Re-synced 2026-09-03 to upstream main:
-# k=5 (their k=3 A/B was measured without Patch 4 and is retracted), an
-# inference-time RPC deadline, and Patch 5 (stop strings no longer truncate
-# reasoning). See the yaml header for the full adoption notes and deviations.
-# (The 0731 TEXT lane was superseded the same day; its yaml + p4a image are
-#  kept for rollback — point DEEPSEEK_RECIPE back at
-#  recipes/deepseek-v4-flash-0731.yaml. It is the faster lane for text-only
-#  work: ~64 tok/s battery mean vs the vision lane's upstream ~55/33.)
-DEEPSEEK_RECIPE       := recipes/deepseek-v4-flash-vision-exp.yaml
-# SWITCHED 2026-09-12 at Leo's request: `make deepseek` is now MiaAI-Lab's DSpark
-# kit (github.com/MiaAI-Lab/DeepSeek-v4-Flash-DSpark-2x-DGX-Spark @ f3d7645,
-# clone + this pair's .env.dspark at ~/src/miaai-ds4-dspark). The tonyd2wild
-# sparkrun recipe it replaced is kept as `make deepseek-sparkrun` — it is NOT
-# retired, just demoted, and DEEPSEEK_RECIPE above still drives it.
-#
-# Why the switch is more than a re-skin: the kit carries ~25 boot-time hotfixes
-# the recipe does not (issue 22 nvfp4_ds_mla long-context decode, issue 27
-# partial-prefill concurrency, issue 55 tool truncation, issue 117 shm ring
-# buffer, issue 43 decode fairness, issue 26 hybrid SWA min, issue 133 triton
-# specialization, the MTP buffer / skip-topk / dense-prefill-indexer /
-# flashmla-workspace / grammar-advance set, plus GB10 spin-wait). It also pins
-# the runtime by DIGEST (anemll 0.1.1 @ sha256:a8394849) rather than tracking a
-# locally built image.
-#
-# Serving-shape deltas vs the sparkrun lane: MTP k=6 (not DSpark k=5),
-# MAX_NUM_SEQS 6 (not 12), gmu 0.835 (not 0.85), --long-prefill-token-threshold
-# 1024, --moe-backend flashinfer_b12x, DEFAULT_THINKING=low (the recipe served
-# thinking:false). Same checkpoint (deepseek-ai/DeepSeek-V4-Flash-Vision-Exp,
-# already cached — nothing re-downloads), same 1M ctx, same nvfp4_ds_mla KV,
-# same served name deepseek-v4-flash-vision-exp and port 8000, so the LiteLLM
-# entry and both Mac client lists are unchanged.
-#
-# LOCAL DEVIATIONS in .env.dspark, all upstream-supported optional overrides:
-# WORKER_NCCL_IB_HCA / WORKER_{NCCL,TP,GLOO}_SOCKET_IFNAME pin the worker to its
-# f1 port (this pair is CROSS-WIRED head f0 / worker f1; upstream's single
-# TP_SOCKET_IFNAME assumes both nodes match, which would strand the worker).
-# start-deepseek-v4-flash-dspark.sh:581-584 is where they are read.
-#
-# 2026-09-12: pulled c444d70 -> f3d7645 and adopted the 16 keys upstream added
-# since this .env was written, at upstream defaults. All ship 0 except
-# DSPARK_ASYNC_SCHEDULING=1, so that adoption changed no behaviour; the block is
-# marked LEO 2026-09-12 in .env.dspark and lists what each knob does. Several
-# (ROPE_SWA_FIX, DSML_RECOVERY, C128A_PREFILL_CACHE, DSPARK_BLOCK_K, SWA_PREFIX,
-# MXFP4_INDEXER_CACHE) are experimental opt-ins — turn on ONE at a time with a
-# measurement, never as a batch.
-DEEPSEEK_MIAAI_DIR    := $(HOME)/src/miaai-ds4-dspark
-# DeepSeek-V4.1-Flash EXL3 2.9bpw -- ADDED 2026-09-13, a SECOND DeepSeek lane.
-# It does NOT replace `make deepseek`: that stays the V4-Flash Vision-Exp lane
-# and remains the only vision-capable DeepSeek here (this one is text-only,
-# LANGUAGE_MODEL_ONLY=1 upstream). Kit: MiaAI-Lab/DeepSeek-v4.1-Flash-EXL3-2x-
+# DeepSeek-V4.1-Flash EXL3 2.9bpw -- ADDED 2026-09-13 beside `make deepseek` (V4-Flash
+# Vision-Exp, retired 2026-10-17); text-only, LANGUAGE_MODEL_ONLY=1 upstream. Kit: MiaAI-Lab/DeepSeek-v4.1-Flash-EXL3-2x-
 # DGX-Sparks @ 8404ac7 (pulled 2026-09-17: docs, .env.example, opt-in cooperative MoE), clone + this pair's .env at ~/src/ds41-exl3-miaai
 # (local values marked LEO: in that .env).
 #
@@ -442,7 +387,7 @@ MIMO26_VLLM_CACHE      := /var/tmp/mimo-cache
 MIMO26_VLLM_WORKER_ENV := IFACE=enp1s0f0np0 HCA=rocep1s0f0
 
 # Optional overrides — set on the command line, e.g.
-# make deepseek MAX_MODEL_LEN=1000000 GPU_MEM=0.85
+# make qwen38fn-sglang MAX_MODEL_LEN=1000000 GPU_MEM=0.85 (the sparkrun lanes read these)
 MAX_MODEL_LEN ?=
 GPU_MEM       ?=
 
@@ -499,10 +444,10 @@ WORKER3 ?= 10.100.210.4
 WORKERS ?= $(WORKER)
 WORKERS4 := $(WORKER) $(WORKER2) $(WORKER3)
 
-.PHONY: help deepseek deepseek-sparkrun ds41 ds41-status logs-ds41 stop-ds41 glm-exl3 glm-exl3-ablit glm-exl3-ablit-fetch glm-exl3-ablit-check qwen38fn qwen38fn-sglang qwen-flash qwen-flash-no-thinking qwen-flash-sync \
+.PHONY: help ds41 ds41-status logs-ds41 stop-ds41 glm-exl3 glm-exl3-ablit glm-exl3-ablit-fetch glm-exl3-ablit-check qwen38fn qwen38fn-sglang qwen-flash qwen-flash-no-thinking qwen-flash-sync \
         mimo mimo-vllm mimo-vllm-sync mimo-vllm-sync-weights \
-        deepseek-dry qwen38fn-dry qwen-flash-dry mimo-dry mimo-vllm-dry \
-        stop stop-deepseek stop-glm-exl3 stop-qwen38fn stop-qwen38fn-sglang stop-qwen-flash stop-mimo stop-mimo-vllm \
+        qwen38fn-dry qwen-flash-dry mimo-dry mimo-vllm-dry \
+        stop stop-glm-exl3 stop-qwen38fn stop-qwen38fn-sglang stop-qwen-flash stop-mimo stop-mimo-vllm \
         status logs logs-glm-exl3 logs-qwen-flash logs-mimo logs-mimo-vllm list flush patch-sparkrun cache-flusher stop-cache-flusher \
         flush4 cache-flusher4 d23e-free stop-qwen38fn-single \
         ds41x4 ds41x4-pack ds41x4-doctor ds41x4-status logs-ds41x4 stop-ds41x4 \
@@ -514,12 +459,6 @@ help: ## Show this help
  awk 'BEGIN{FS=":.*?## "}{printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
 
 ## --- launch ---------------------------------------------------------------
-
-deepseek: flush cache-flusher ## Launch DeepSeek-V4-Flash-Vision-Exp + DSpark MTP=6 (MiaAI-Lab kit, 2-node, NVFP4 KV, 1M ctx)
-	cd $(DEEPSEEK_MIAAI_DIR) && ./start-deepseek-v4-flash-dspark.sh
-
-deepseek-sparkrun: cache-flusher ## ROLLBACK: the tonyd2wild sparkrun recipe (DSpark k=5, 12 seqs, gmu 0.85)
-	$(RUN) $(DEEPSEEK_RECIPE) $(OVERRIDES)
 
 ds41: flush cache-flusher ## Launch DeepSeek-V4.1-Flash EXL3 2.9bpw (MiaAI kit, 2-node, 600K ctx, text-only) -- needs ./download.sh first
 	cd $(DS41_DIR) && ./start.sh start
@@ -728,9 +667,6 @@ stop-ds41x4: ## Stop the DS4.1 4-node lane (all four ranks; see the substring ha
 
 ## --- dry-run / VRAM fit estimate (no launch) ------------------------------
 
-deepseek-dry: ## Estimate VRAM/context fit for DeepSeek-V4-Flash-Vision-Exp + DSpark
-	$(RUN) $(DEEPSEEK_RECIPE) $(OVERRIDES) --dry-run
-
 qwen38fn-dry: ## Preflight the MiaAI Qwen3.8 kit: .env, worker SSH, weights on both nodes (no launch)
 	cd $(QWEN38FN_DIR) && ./start.sh --no-download --no-launch && ./check-weights.sh
 
@@ -792,7 +728,6 @@ stop-cache-flusher: ## Stop the page-cache flusher on every node (it also exits 
 
 stop: ## Stop all workloads on the cluster (sparkrun lanes + the Qwen, qwen-flash, GLM-EXL3, GLM TensorFold, DeepSeek and both MiMo kits, 2- and 4-node; not d23e's standalone Qwen)
 	$(SPARKRUN) stop --all --cluster $(CLUSTER)
-	-cd $(DEEPSEEK_MIAAI_DIR) && ./stop-deepseek-v4-flash-dspark.sh
 	-cd $(DS41_DIR) && ./start.sh stop
 	-cd $(QWEN38FN_DIR) && ./stop.sh
 	-cd $(GLM_EXL3_DIR) && set -a && . ./.env && set +a && ./start.sh stop
@@ -805,10 +740,6 @@ stop: ## Stop all workloads on the cluster (sparkrun lanes + the Qwen, qwen-flas
 	-cd $(GLM_TF4_DIR) && ./stop.sh
 	-cd $(DS41X4_DIR) && [ -f .env.tp4 ] && ./start-tp4.sh stop
 	-$(MAKE) --no-print-directory stop-cache-flusher
-
-stop-deepseek: ## Stop the DeepSeek lane (MiaAI kit; also clears the sparkrun rollback lane)
-	-cd $(DEEPSEEK_MIAAI_DIR) && ./stop-deepseek-v4-flash-dspark.sh
-	-$(SPARKRUN) stop $(DEEPSEEK_RECIPE) --cluster $(CLUSTER)
 
 stop-ds41: ## Stop just the DeepSeek-V4.1-Flash EXL3 workload
 	-cd $(DS41_DIR) && ./start.sh stop
