@@ -153,14 +153,16 @@ logs-glm-tf-tp4: logs-glm-tf ## Tail the 4-node TensorFold rank-0 container
 stop-glm-tf-tp4: ## Stop the 4-node TensorFold lane (the tp4 clone's stop.sh: all four ranks)
 	-cd $(GLM_TF4_DIR) && ./stop.sh
 
-# DeepSeek-V4.1-Flash NATIVE weights on FOUR nodes: MiaAI-Lab/DeepSeek-v4.1-Flash-DGX-Sparks @ cad252b (SGLang, AGPL-3.0;
-# weights MIT), ~/src/ds41-sglang-miaai, its TP4 profile: start-tp4.sh = start.sh with .env.tp4 (= .env.tp4.example +
-# a LEO block at the end that wins), state-tp4/, logs-tp4/. Switchless ring: NCCL_SWITCHLESS_RING_ONLY=1 with a
+# DeepSeek-V4.1-Flash NATIVE weights on FOUR nodes: MiaAI-Lab/DeepSeek-v4.1-Flash-DGX-Sparks @ 64b02de (SGLang, AGPL-3.0;
+# weights deepseek-ai/DeepSeek-V4.1-Flash-1017, MIT), ~/src/ds41-sglang-miaai, its TP4 profile: start-tp4.sh = start.sh
+# with .env.tp4 (= .env.tp4.example + a LEO block at the end that wins), state-tp4/, logs-tp4/.
+# Switchless ring: NCCL_SWITCHLESS_RING_ONLY=1 with a
 # patched NCCL 2.30.7 (FujitsuPolycom/sparkring dual-PCI-domain patch, built by ~/src/build-nccl-ring.sh, identical
 # ~/nccl-2.30.7 on all four nodes, bind-mounted over the image's pip NCCL), NCCL ring in rank order f31f -> d306 ->
-# atom -> d23e, bootstrap (Gloo, NCCL socket, DIST_INIT_ADDR) on ring0. The 3-node build of the base overlay image,
-# tagged dsv41-4x-spark:local (d23e got it by docker save | load), EP_SIZE=2; full local checkpoint on every node
-# (NFS_SHARE=0, workers through the dsv41-local-weights bind volume); Engram rows r?of4 in ~/dsv41-engram; 1M ctx,
+# atom -> d23e, bootstrap (Gloo, NCCL socket, DIST_INIT_ADDR) on ring0. Image dsv41-4x-spark:local from
+# `./start-tp4.sh build` on all four (rollback tag dsv41-4x-spark:cad252b), EP_SIZE=2; full local checkpoint on every node
+# (~/NewModels/DeepSeek-V4.1-Flash-1017, NFS_SHARE=0, workers through the dsv41-local-weights-1017 bind volume);
+# Engram rows r?of4 in ~/dsv41-engram-1017 (the fb2764a5 weights and packs were deleted 2026-10-19); 1M ctx,
 # 8M-token KV pin, 16 running requests, :8000 behind API_KEY. The kit's stop removes containers by the SUBSTRING
 # dsv41-; that once also caught the 2-node EXL3 lane's dsv41-exl3-* (retired 2026-10-18).
 DS41X4_DIR := $(HOME)/src/ds41-sglang-miaai
@@ -171,7 +173,7 @@ ds41x4-pack: ## One-time/after a TP or weights change: pack each rank's Engram r
 ds41x4-doctor: ## Preflight the DS4.1 4-node ring lane (ssh, docker, IB ports + common GID, patched NCCL, weights, images; launches nothing)
 	cd $(DS41X4_DIR) && ./start-tp4.sh doctor
 
-ds41x4: flush4 cache-flusher4 ## Launch DeepSeek-V4.1-Flash native on FOUR nodes (MiaAI SGLang kit start-tp4.sh, switchless ring, TP4/EP2, 1M ctx, served deepseek-v4.1-flash; boot ~13 min)
+ds41x4: flush4 cache-flusher4 ## Launch DeepSeek-V4.1-Flash native on FOUR nodes (MiaAI SGLang kit start-tp4.sh, switchless ring, TP4/EP2, 1M ctx, served deepseek-v4.1-flash-1017; boot ~13 min)
 	cd $(DS41X4_DIR) && ./start-tp4.sh serve
 
 ds41x4-status: ## Status of the DS4.1 4-node lane
