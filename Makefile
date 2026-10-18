@@ -105,11 +105,23 @@ QWEN_SINGLE_CONTAINER := qwen38-flash-next-tf
 d23e-free:
 	@if ssh -o BatchMode=yes -o ConnectTimeout=10 $(WORKER3) docker ps --format '{{.Names}}' | grep -qx '$(QWEN_SINGLE_CONTAINER)'; then \
 	  echo "spark-d23e is serving Qwen3.8 Flash-Next on its own: make stop-qwen38fn-single first" >&2; exit 1; fi
+	@if ssh -o BatchMode=yes -o ConnectTimeout=10 $(WORKER3) systemctl --user is-active --quiet nemotron-super-vl; then \
+	  echo "spark-d23e is serving Nemotron 3.5 Super VL on its own: make stop-nemotron-super-vl first" >&2; exit 1; fi
 
 stop-qwen38fn-single: ## Stop d23e's standalone Qwen3.8 Flash-Next lane (frees d23e for the 4-node lanes)
 	-ssh -o BatchMode=yes -o ConnectTimeout=10 $(WORKER3) 'cd ~/src/qwen38fn-single-tensorfold-miaai && ./stop.sh'
 
-flush4: d23e-free ## flush on all four nodes (the 4-node lanes' prerequisite; refuses while d23e serves Qwen on its own)
+# Nemotron 3.5 Super VL 120B-A12B NVFP4 on d23e alone (added 2026-10-19): plotarmordev's single-Spark TensorFold kit
+# @ 23b4bee (reviewed 2026-10-18) in ~/src/nemotron35-super-vl-tensorfold-plotarmor on d23e, a native build (Zig 0.17.0 +
+# CUDA 13 nvcc, no docker) run as the systemd --user unit nemotron-super-vl; API :8888 on d23e's tailnet address with a
+# key (the kit's .env). Needs the whole node (~115 GiB free): stop the -tp4 lanes first, and d23e-free refuses them while it runs.
+nemotron-super-vl: ## Start Nemotron 3.5 Super VL on d23e alone (TensorFold single, :8888 tailnet + key; needs d23e out of the ring)
+	ssh -o BatchMode=yes -o ConnectTimeout=10 $(WORKER3) 'cd ~/src/nemotron35-super-vl-tensorfold-plotarmor && ./start.sh'
+
+stop-nemotron-super-vl: ## Stop d23e's Nemotron 3.5 Super VL lane (frees d23e for the 4-node lanes)
+	-ssh -o BatchMode=yes -o ConnectTimeout=10 $(WORKER3) 'cd ~/src/nemotron35-super-vl-tensorfold-plotarmor && ./stop.sh'
+
+flush4: d23e-free ## flush on all four nodes (the 4-node lanes' prerequisite; refuses while d23e serves Qwen or Super VL on its own)
 	@$(MAKE) --no-print-directory flush WORKERS="$(WORKERS4)"
 
 cache-flusher4: ## cache-flusher on all four nodes
