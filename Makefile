@@ -65,7 +65,7 @@ WORKERS ?= $(WORKER)
 WORKERS4 := $(WORKER) $(WORKER2) $(WORKER3)
 
 .PHONY: help stop status logs list flush patch-sparkrun cache-flusher stop-cache-flusher \
-        flush4 cache-flusher4 d23e-free stop-qwen38fn-single \
+        flush4 cache-flusher4 d23e-free \
         ds41x4 ds41x4-pack ds41x4-doctor ds41x4-status logs-ds41x4 stop-ds41x4 \
         glm-tf glm-tf-status logs-glm-tf stop-glm-tf glm-tf-tp4 glm-tf-tp4-dry glm-tf-tp4-status logs-glm-tf-tp4 stop-glm-tf-tp4
 
@@ -98,18 +98,11 @@ stop-glm-tf: ## Stop the 2-node TensorFold GLM lane
 #
 # One workload at a time across the whole ring: stop any 2-node lane first. The 3-node lanes (glm-exl3-tp3,
 # deepseek-tp3, glm-tf-tp3, glm-full, ds41x3) were removed 2026-10-13 when d23e joined: a ring of four has no triangle.
-# spark-d23e also serves Qwen3.8 Flash-Next on its own (~/src/qwen38fn-single-tensorfold-miaai there, LiteLLM
-# qwen3.8-flash-next-tensorfold-single); a 4-node lane needs that GPU, so flush4 refuses while it runs.
-QWEN_SINGLE_CONTAINER := qwen38-flash-next-tf
-
+# spark-d23e can also serve Nemotron 3.5 Super VL on its own (below); a 4-node lane needs that GPU, so flush4 refuses
+# while it runs. (The Qwen3.8 Flash-Next single lane that also lived there was retired 2026-10-21.)
 d23e-free:
-	@if ssh -o BatchMode=yes -o ConnectTimeout=10 $(WORKER3) docker ps --format '{{.Names}}' | grep -qx '$(QWEN_SINGLE_CONTAINER)'; then \
-	  echo "spark-d23e is serving Qwen3.8 Flash-Next on its own: make stop-qwen38fn-single first" >&2; exit 1; fi
 	@if ssh -o BatchMode=yes -o ConnectTimeout=10 $(WORKER3) systemctl --user is-active --quiet nemotron-super-vl; then \
 	  echo "spark-d23e is serving Nemotron 3.5 Super VL on its own: make stop-nemotron-super-vl first" >&2; exit 1; fi
-
-stop-qwen38fn-single: ## Stop d23e's standalone Qwen3.8 Flash-Next lane (frees d23e for the 4-node lanes)
-	-ssh -o BatchMode=yes -o ConnectTimeout=10 $(WORKER3) 'cd ~/src/qwen38fn-single-tensorfold-miaai && ./stop.sh'
 
 # Nemotron 3.5 Super VL 120B-A12B NVFP4 on d23e alone (added 2026-10-19): plotarmordev's single-Spark TensorFold kit
 # @ 23b4bee (reviewed 2026-10-18) in ~/src/nemotron35-super-vl-tensorfold-plotarmor on d23e, a native build (Zig 0.17.0 +
@@ -121,7 +114,7 @@ nemotron-super-vl: ## Start Nemotron 3.5 Super VL on d23e alone (TensorFold sing
 stop-nemotron-super-vl: ## Stop d23e's Nemotron 3.5 Super VL lane (frees d23e for the 4-node lanes)
 	-ssh -o BatchMode=yes -o ConnectTimeout=10 $(WORKER3) 'cd ~/src/nemotron35-super-vl-tensorfold-plotarmor && ./stop.sh'
 
-flush4: d23e-free ## flush on all four nodes (the 4-node lanes' prerequisite; refuses while d23e serves Qwen or Super VL on its own)
+flush4: d23e-free ## flush on all four nodes (the 4-node lanes' prerequisite; refuses while d23e serves Super VL on its own)
 	@$(MAKE) --no-print-directory flush WORKERS="$(WORKERS4)"
 
 cache-flusher4: ## cache-flusher on all four nodes
