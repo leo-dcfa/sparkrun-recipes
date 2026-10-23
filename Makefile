@@ -4,6 +4,7 @@
 # make glm-tf                          # GLM-5.3-Flash on TensorFold, 2-node (f31f + d306), :8888, 1M ctx
 # make glm-tf-tp4                      # the same on all four nodes (switchless ring)
 # make ds41x4                          # DeepSeek-V4.1-Flash native weights on all four nodes (MiaAI SGLang kit), :8000
+# make minimax-x4                      # MiniMax-M3.1-Flash on all four nodes (vLLM, the minimax-m31-flash-4x-spark recipe), :8000
 # make stop                            # stop everything on the cluster
 #
 # Recipes are registry-qualified (@registry/name); resolved via the enabled
@@ -67,6 +68,7 @@ WORKERS4 := $(WORKER) $(WORKER2) $(WORKER3)
 .PHONY: help stop status logs list flush patch-sparkrun cache-flusher stop-cache-flusher \
         flush4 cache-flusher4 d23e-free \
         ds41x4 ds41x4-pack ds41x4-doctor ds41x4-status logs-ds41x4 stop-ds41x4 \
+        minimax-x4 minimax-x4-status logs-minimax-x4 stop-minimax-x4 \
         glm-tf glm-tf-status logs-glm-tf stop-glm-tf glm-tf-tp4 glm-tf-tp4-dry glm-tf-tp4-status logs-glm-tf-tp4 stop-glm-tf-tp4
 
 help: ## Show this help
@@ -178,6 +180,32 @@ logs-ds41x4: ## Tail the DS4.1 4-node head container
 stop-ds41x4: ## Stop the DS4.1 4-node lane (all four ranks; see the substring hazard above)
 	-cd $(DS41X4_DIR) && ./start-tp4.sh stop
 
+# MiniMax-M3.1-Flash on FOUR nodes (added 2026-10-24): MiniMax's own QAT release (NVFP4 experts, MXFP8 dense, 252 GB,
+# weights 76faee1b in ~/models/MiniMax-M3.1-Flash on every node) on vLLM's MiniMax-M3.1 image (PR 63232 build, pulled by
+# digest, tagged vllm/vllm-openai:minimax-m31-flash-86f582da). Leo's public recipe leo-dcfa/minimax-m31-flash-4x-spark,
+# copied to ~/src/minimax-m31-flash-4x-spark on every node with a git-ignored site.env (ring0 addresses, the API on the
+# tailnet at :8000, its key in ~/.config/minimax-m31-flash/api.env). vLLM mp backend, TP4 over the switchless ring with
+# the same patched NCCL 2.30.7 and NCCL env as ds41x4; Marlin experts, Triton sparse attention, fp8 KV pinned at
+# 20 GiB a rank, 256K ctx, 8 at once, no DSpark. scripts/launch.sh preflights all four (weights, image, one NCCL build,
+# no GPU process, swappiness 0, free memory), starts its own cache flushers, then ranks 3..0, and stops every rank if a
+# node drops below 3 GiB free; boot ~6 min. Known issue: a STREAMED reply carries <mm:think>...</mm:think> inline in
+# content (vLLM's minimax_m3 parser finds the marker in the template's thinking instructions); non-streamed replies
+# come back split.
+M31F_DIR := $(HOME)/src/minimax-m31-flash-4x-spark
+
+minimax-x4: flush4 ## Launch MiniMax-M3.1-Flash on FOUR nodes (vLLM TP4, switchless ring, 256K ctx, served minimax-m3.1-flash, :8000 + key; boot ~6 min)
+	cd $(M31F_DIR) && bash scripts/launch.sh
+
+minimax-x4-status: ## Is the MiniMax 4-node lane up (all four ranks)?
+	@docker ps --filter name=m31f-tp4 --format "f31f: {{.Names}} {{.Status}} {{.Image}}"
+	@for w in $(WORKERS4); do ssh -o BatchMode=yes -o ConnectTimeout=5 $$w "docker ps --filter name=m31f-tp4 --format '$$w: {{.Names}} {{.Status}} {{.Image}}'"; done
+
+logs-minimax-x4: ## Tail the MiniMax 4-node rank-0 container
+	docker logs -f --tail 200 m31f-tp4
+
+stop-minimax-x4: ## Stop the MiniMax 4-node lane (all four ranks and the recipe's cache flushers; weights, image and cache stay)
+	-cd $(M31F_DIR) && bash scripts/stop.sh
+
 ## --- lifecycle ------------------------------------------------------------
 
 # Why `flush` and `patch-sparkrun` exist (written for the retired vLLM lanes; the reasons still hold on GB10):
@@ -254,11 +282,12 @@ stop-cache-flusher: ## Stop the page-cache flusher on every node (it also exits 
 	-[ -f $(HOME)/.cache_flusher.pid ] && kill $$(cat $(HOME)/.cache_flusher.pid) 2>/dev/null; true
 	-for w in $(WORKERS4); do ssh -o BatchMode=yes -o ConnectTimeout=10 $$w '[ -f ~/.cache_flusher.pid ] && kill $$(cat ~/.cache_flusher.pid) 2>/dev/null; true'; done
 
-stop: ## Stop all workloads on the cluster (sparkrun lanes + the TensorFold GLM and DS4.1 kits, 2- and 4-node; not d23e's standalone Qwen)
+stop: ## Stop all workloads on the cluster (sparkrun lanes + the TensorFold GLM, DS4.1 and MiniMax lanes, 2- and 4-node; not d23e's standalone lane)
 	$(SPARKRUN) stop --all --cluster $(CLUSTER)
 	-cd $(GLM_TF_DIR) && ./stop.sh
 	-cd $(GLM_TF4_DIR) && ./stop.sh
 	-cd $(DS41X4_DIR) && [ -f .env.tp4 ] && ./start-tp4.sh stop
+	-cd $(M31F_DIR) && [ -f site.env ] && bash scripts/stop.sh
 	-$(MAKE) --no-print-directory stop-cache-flusher
 
 status: ## Show running sparkrun containers (+ the kit containers on the head, the worker and the two ring nodes)
