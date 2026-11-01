@@ -1,8 +1,7 @@
 # Makefile — convenience wrappers for the lanes Leo runs day-to-day on the GB10 homelab
 # (spark-f31f head; 2-node lanes on f31f + d306, 4-node lanes on the switchless CX7 ring).
 #
-# make glm-tf                          # GLM-5.3-Flash on TensorFold, 2-node (f31f + d306), :8888, 1M ctx
-# make glm-tf-tp4                      # the same on all four nodes (switchless ring)
+# make glm-tf-tp4                      # GLM-5.3-Flash on TensorFold on all four nodes (switchless ring), :8888, 1M ctx
 # make ds41x4                          # DeepSeek-V4.1-Flash native weights on all four nodes (MiaAI SGLang kit), :8000
 # make minimax-x4                      # MiniMax-M3.1-Flash on all four nodes (vLLM, the minimax-m31-flash-4x-spark recipe), :8000
 # make stop                            # stop everything on the cluster
@@ -14,7 +13,7 @@ SPARKRUN ?= sparkrun
 CLUSTER  ?= leo-azl-2node
 
 # sparkrun lives in ~/.local/bin, which non-interactive shells (e.g.
-# `ssh spark-f31f make -C sparkrun-recipes glm-tf`) don't have on PATH — without
+# `ssh spark-f31f make -C sparkrun-recipes glm-tf-tp4`) don't have on PATH — without
 # this, make dies with the unhelpful "make: sparkrun: No such file or directory".
 export PATH := $(HOME)/.local/bin:$(PATH)
 
@@ -69,32 +68,15 @@ WORKERS4 := $(WORKER) $(WORKER2) $(WORKER3)
         flush4 cache-flusher4 d23e-free \
         ds41x4 ds41x4-pack ds41x4-doctor ds41x4-status logs-ds41x4 stop-ds41x4 \
         minimax-x4 minimax-x4-status logs-minimax-x4 stop-minimax-x4 \
-        glm-tf glm-tf-status logs-glm-tf stop-glm-tf glm-tf-tp4 glm-tf-tp4-dry glm-tf-tp4-status logs-glm-tf-tp4 stop-glm-tf-tp4
+        glm-tf-tp4 glm-tf-tp4-dry glm-tf-tp4-status logs-glm-tf-tp4 stop-glm-tf-tp4
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z0-9_-]+:.*?## ' $(MAKEFILE_LIST) | \
  awk 'BEGIN{FS=":.*?## "}{printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
 
-## --- TensorFold GLM, 2-node: spark-f31f + spark-d306 ------------------------
-#
-# GLM-5.3-Flash on TensorFold: MiaAI-Lab/GLM-5.3-Flash-EXL3-2x-DGX-Sparks-TensorFold (main), ~/src/glm53-tensorfold-miaai:
-# TensorFold v0.6.0 + the kit's patches, checkpoint Mia-AiLab/GLM-5.3-Flash-EXL3-4bpw-TensorFold @ 078455ff, DFlash2
-# drafts (CC BY-NC-ND 4.0). Head f31f + worker d306 over link C (10.100.200.0/24, scripts/local.sh). API 0.0.0.0:8888
-# with NO auth; jspark3-api-guard (nft on f31f) covers it. Served GLM-5.3-Flash-EXL3, 1M ctx, FP8 KV; thinking on by
-# default (no effort = max; LiteLLM pins high).
-GLM_TF_DIR := $(HOME)/src/glm53-tensorfold-miaai
-
-glm-tf: flush cache-flusher ## Launch GLM-5.3-Flash on TensorFold (MiaAI kit, 2-node, :8888, 1M ctx, served GLM-5.3-Flash-EXL3)
-	cd $(GLM_TF_DIR) && ./start.sh
-
-glm-tf-status: ## Is the 2-node TensorFold GLM lane serving?
-	@docker ps --filter name=glm53-flash-tf --format "head:   {{.Names}} {{.Status}}"; ssh -o BatchMode=yes $(WORKER) docker ps --filter name=glm53-flash-tf --format "\"worker: {{.Names}} {{.Status}}\""
-
-logs-glm-tf: ## Tail the TensorFold GLM rank-0 container (2- or 4-node: same container name)
-	docker logs -f --tail 200 glm53-flash-tf
-
-stop-glm-tf: ## Stop the 2-node TensorFold GLM lane
-	-cd $(GLM_TF_DIR) && ./stop.sh
+## (TensorFold GLM 2-node, `make glm-tf` on f31f + d306 with ~/src/glm53-tensorfold-miaai, RETIRED 2026-11-02 at Leo's
+##  request ("get rid of 2 node glm"): targets, clone, the brandonmusic TR3 rollback weights and its tensorfold-glm53:v0.6.0
+##  image are gone; site files in ~/src/.retired/glm-tf-2node-site-20261102.tgz. GLM runs as glm-tf-tp4 below.)
 
 ## --- 4-node lanes: f31f + d306 + atom + d23e (switchless ring) --------------
 #
@@ -130,7 +112,7 @@ cache-flusher4: ## cache-flusher on all four nodes
 # and refuses workers out of ring order. scripts/local.sh: WORKER d306 (link C), WORKER2 the atom (across: its ring0
 # 10.100.0.3), WORKER3 d23e (link D), MASTER_ADDR/SOCKET_IFNAME on ring0, its own IMAGE tag
 # (tensorfold-glm53:v0.6.0-tp4, so the 2-node lane's image is untouched) and SERVED_NAME GLM-5.3-Flash-EXL3-TP4.
-# Same container name (glm53-flash-tf) and :8888 as glm-tf. Kit defaults: 8 at once, KV pool 32 GiB, DFlash2.
+# Container glm53-flash-tf on every rank, :8888. Kit defaults: 8 at once, KV pool 32 GiB, DFlash2.
 GLM_TF4_DIR := $(HOME)/src/glm53-tensorfold-miaai-tp4
 
 glm-tf-tp4: flush4 cache-flusher4 ## Launch GLM-5.3-Flash on TensorFold on FOUR nodes (tp4 branch, switchless ring, experimental, :8888, 1M ctx, served GLM-5.3-Flash-EXL3-TP4)
@@ -143,7 +125,8 @@ glm-tf-tp4-status: ## Is the 4-node TensorFold lane serving (all four ranks)?
 	@docker ps --filter name=glm53-flash-tf --format "f31f: {{.Names}} {{.Status}} {{.Image}}"
 	@for w in $(WORKERS4); do ssh -o BatchMode=yes -o ConnectTimeout=5 $$w "docker ps --filter name=glm53-flash-tf --format '$$w: {{.Names}} {{.Status}} {{.Image}}'"; done
 
-logs-glm-tf-tp4: logs-glm-tf ## Tail the 4-node TensorFold rank-0 container
+logs-glm-tf-tp4: ## Tail the 4-node TensorFold rank-0 container
+	docker logs -f --tail 200 glm53-flash-tf
 
 stop-glm-tf-tp4: ## Stop the 4-node TensorFold lane (the tp4 clone's stop.sh: all four ranks)
 	-cd $(GLM_TF4_DIR) && ./stop.sh
@@ -315,7 +298,6 @@ stop-cache-flusher: ## Stop the page-cache flusher on every node (it also exits 
 
 stop: ## Stop all workloads on the cluster (sparkrun lanes + the TensorFold GLM and DS4.1, SGLang DS4.1 and MiniMax lanes, 2- and 4-node; not d23e's standalone lane)
 	$(SPARKRUN) stop --all --cluster $(CLUSTER)
-	-cd $(GLM_TF_DIR) && ./stop.sh
 	-cd $(GLM_TF4_DIR) && ./stop.sh
 	-cd $(DS41X4_DIR) && [ -f .env.tp4 ] && ./start-tp4.sh stop
 	-cd $(DS41TF4_DIR) && [ -f scripts/local.sh ] && ./stop.sh
