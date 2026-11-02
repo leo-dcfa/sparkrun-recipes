@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# Start rank R (0-3) of GLM-5.3-Flash FP4 on THIS node as the detached container glm53fp4-tp4.
+# launch.sh calls it on every node; this file is the lane's command in one place.
+#   bash run-rank.sh <variant> <R>        variant = redhat | nvidia; DRY_RUN=1 prints the docker command
+# Knobs, one change per boot: MOE_BACKEND (default: the variant's), SPEC_CONFIG (speculative-config JSON,
+# default MTP with 5 draft tokens as both model cards; off = none), CTX (default 262144), SEQS (default 8),
+# KV_GIB (KV pool per rank, default 24), EXTRA_ARGS (plain flags such as --enforce-eager).
+# Text only (--language-model-only): the vision tower is not loaded.
+# Copied from the minimax-m31-flash-4x-spark recipe (same ring, NCCL build and nccl.env).
+set -euo pipefail
+HERE="$(cd "$(dirname "$0")/.." && pwd)"
+V="${1:?usage: run-rank.sh <redhat|nvidia> <rank 0-3>}"; R="${2:?usage: run-rank.sh <redhat|nvidia> <rank 0-3>}"
+. "$HERE/site.env"
+. "$HERE/variants/$V.env"
+read -ra RING <<< "$RING_IPS"
+# Both images (vLLM 0.32.0, eugr's b12x build) load NCCL from the pip wheel's directory; the patched ring build is
+# mounted over it, and VLLM_NCCL_SO_PATH points vLLM's own NCCL wrapper at the same file (eugr's image also has a
+# system NCCL in /lib that it could otherwise pick).
+NCCL_IN_IMAGE=/usr/local/lib/python3.12/dist-packages/nvidia/nccl/lib/libnccl.so.2
+MTP='{"method": "mtp", "num_speculative_tokens": 5}'
+SPEC_CONFIG="${SPEC_CONFIG:-$MTP}"
+KV_BYTES=$(( ${KV_GIB:-24} * 1024 * 1024 * 1024 ))
+
+cmd=(docker run -d --name glm53fp4-tp4
+  --gpus all --network host --shm-size 16g
+  --device /dev/infiniband --cap-add IPC_LOCK --ulimit memlock=-1
+  -v "$MODEL_DIR":/model:ro
+  -v "$NCCL_LIB":"$NCCL_IN_IMAGE":ro
+  -v "glm53fp4-cache-$V":/root/.cache
+  -e TRITON_CACHE_DIR=/root/.cache/triton
+  -e HF_HUB_OFFLINE=1 -e TRANSFORMERS_OFFLINE=1 -e VLLM_NO_USAGE_STATS=1 -e DO_NOT_TRACK=1
+  -e VLLM_HOST_IP="${RING[$R]}" -e VLLM_NCCL_SO_PATH="$NCCL_IN_IMAGE"
+  -e VLLM_WORKER_MULTIPROC_METHOD=fork -e VLLM_ENGINE_READY_TIMEOUT_S=5400
+  --env-file "$HERE/nccl.env")
+for e in $VARIANT_ENV; do cmd+=(-e "$e"); done
+[ "$R" = 0 ] && cmd+=(--env-file "$API_KEY_ENV")
+# shellcheck disable=SC2206  # QUANT_ARGS / VARIANT_ARGS are lists of plain flags
+cmd+=("$IMAGE" /model --served-model-name "$SERVED"
+  --tensor-parallel-size 4 --distributed-executor-backend mp
+  --nnodes 4 --node-rank "$R" --master-addr "${RING[0]}" --master-port 29521
+  $QUANT_ARGS
+  --kv-cache-dtype fp8 --gpu-memory-utilization 0.80 --kv-cache-memory-bytes "$KV_BYTES"
+  --max-model-len "${CTX:-262144}" --max-num-seqs "${SEQS:-8}" --max-num-batched-tokens 8192
+  --moe-backend "${MOE_BACKEND:-$MOE_BACKEND_DEFAULT}"
+  --enable-prefix-caching --language-model-only
+  --reasoning-parser glm45 --tool-call-parser glm47 --enable-auto-tool-choice
+  $VARIANT_ARGS)
+if [ "$R" = 0 ]; then cmd+=(--host "$API_HOST" --port "$API_PORT"); else cmd+=(--headless); fi
+[ "$SPEC_CONFIG" != off ] && cmd+=(--speculative-config "$SPEC_CONFIG")
+# shellcheck disable=SC2206
+[ -n "${EXTRA_ARGS:-}" ] && cmd+=($EXTRA_ARGS)
+
+if [ -n "${DRY_RUN:-}" ]; then printf '%q ' "${cmd[@]}"; echo; exit 0; fi
+"${cmd[@]}"

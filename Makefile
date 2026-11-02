@@ -4,6 +4,7 @@
 # make glm-tf-tp4                      # GLM-5.3-Flash on TensorFold on all four nodes (switchless ring), :8888, 1M ctx
 # make ds41x4                          # DeepSeek-V4.1-Flash native weights on all four nodes (MiaAI SGLang kit), :8000
 # make minimax-x4                      # MiniMax-M3.1-Flash on all four nodes (vLLM, the minimax-m31-flash-4x-spark recipe), :8000
+# make glm-nvfp4-x4 / glm-fp4local-x4  # GLM-5.3-Flash FP4 on all four nodes (vLLM; RedHatAI NVFP4 / NVIDIA FP4-Local), :8000
 # make stop                            # stop everything on the cluster
 #
 # Recipes are registry-qualified (@registry/name); resolved via the enabled
@@ -68,6 +69,7 @@ WORKERS4 := $(WORKER) $(WORKER2) $(WORKER3)
         flush4 cache-flusher4 d23e-free \
         ds41x4 ds41x4-pack ds41x4-doctor ds41x4-status logs-ds41x4 stop-ds41x4 \
         minimax-x4 minimax-x4-status logs-minimax-x4 stop-minimax-x4 \
+        glm-fp4-sync glm-nvfp4-x4 glm-fp4local-x4 glm-nvfp4-x4-dry glm-fp4local-x4-dry glm-fp4-x4-status logs-glm-fp4-x4 stop-glm-fp4-x4 \
         glm-tf-tp4 glm-tf-tp4-dry glm-tf-tp4-status logs-glm-tf-tp4 stop-glm-tf-tp4
 
 help: ## Show this help
@@ -220,6 +222,39 @@ logs-minimax-x4: ## Tail the MiniMax 4-node rank-0 container
 stop-minimax-x4: ## Stop the MiniMax 4-node lane (all four ranks and the recipe's cache flushers; weights, image and cache stay)
 	-cd $(M31F_DIR) && bash scripts/stop.sh
 
+# GLM-5.3-Flash FP4 on FOUR nodes (added 2026-11-02, Leo: "create two recipes nvfp4 glm with redhat and with fp4"):
+# glm53-fp4-x4/ in this repo (README there), vLLM TP4 over the switchless ring with the MiniMax recipe's launcher,
+# nccl.env and patched NCCL 2.30.7. Two variants of one container (glm53fp4-tp4, :8000 on the tailnet + key in
+# ~/.config/glm53-fp4/api.env): redhat = RedHatAI/GLM-5.3-Flash-NVFP4 @ fbad79c0 on stock vLLM 0.32.0 (arm64, by digest);
+# nvidia = nvidia/GLM-5.3-Flash-FP4-Local @ 76348ddb (ModelOpt mixed, QAD) on eugr/spark-vllm-b12x (by digest, b12x MoE).
+# Weights in ~/models on all four. MTP 5, FP8 KV 24 GiB a rank, 256K ctx, 8 at once, text only.
+GLM_FP4_DIR := $(HOME)/sparkrun-recipes/glm53-fp4-x4
+
+glm-fp4-sync: ## Copy glm53-fp4-x4/ (scripts, variants, site.env) to the three ring workers
+	for w in $(WORKERS4); do ssh -o BatchMode=yes $$w 'mkdir -p ~/sparkrun-recipes' && rsync -a --exclude '._*' $(GLM_FP4_DIR)/ "$${w}:sparkrun-recipes/glm53-fp4-x4/" || exit 1; done
+
+glm-nvfp4-x4: flush4 glm-fp4-sync ## Launch GLM-5.3-Flash NVFP4 (RedHatAI) on FOUR nodes (vLLM 0.32 TP4, served glm-5.3-flash-nvfp4, :8000 + key)
+	bash $(GLM_FP4_DIR)/scripts/launch.sh redhat
+
+glm-fp4local-x4: flush4 glm-fp4-sync ## Launch GLM-5.3-Flash FP4-Local (NVIDIA, QAD) on FOUR nodes (eugr b12x vLLM TP4, served glm-5.3-flash-fp4-local, :8000 + key)
+	bash $(GLM_FP4_DIR)/scripts/launch.sh nvidia
+
+glm-nvfp4-x4-dry: ## Preflight + print every rank's docker command for the RedHat variant (starts nothing)
+	DRY_RUN=1 bash $(GLM_FP4_DIR)/scripts/launch.sh redhat
+
+glm-fp4local-x4-dry: ## Preflight + print every rank's docker command for the NVIDIA variant (starts nothing)
+	DRY_RUN=1 bash $(GLM_FP4_DIR)/scripts/launch.sh nvidia
+
+glm-fp4-x4-status: ## Is a GLM FP4 4-node lane up (all four ranks)?
+	@docker ps --filter name=glm53fp4-tp4 --format "f31f: {{.Names}} {{.Status}} {{.Image}}"
+	@for w in $(WORKERS4); do ssh -o BatchMode=yes -o ConnectTimeout=5 $$w "docker ps --filter name=glm53fp4-tp4 --format '$$w: {{.Names}} {{.Status}} {{.Image}}'"; done
+
+logs-glm-fp4-x4: ## Tail the GLM FP4 4-node rank-0 container
+	docker logs -f --tail 200 glm53fp4-tp4
+
+stop-glm-fp4-x4: ## Stop either GLM FP4 4-node variant (all four ranks + the recipe's cache flushers; weights, images and caches stay)
+	-bash $(GLM_FP4_DIR)/scripts/stop.sh
+
 ## --- lifecycle ------------------------------------------------------------
 
 # Why `flush` and `patch-sparkrun` exist (written for the retired vLLM lanes; the reasons still hold on GB10):
@@ -302,6 +337,7 @@ stop: ## Stop all workloads on the cluster (sparkrun lanes + the TensorFold GLM 
 	-cd $(DS41X4_DIR) && [ -f .env.tp4 ] && ./start-tp4.sh stop
 	-cd $(DS41TF4_DIR) && [ -f scripts/local.sh ] && ./stop.sh
 	-cd $(M31F_DIR) && [ -f site.env ] && bash scripts/stop.sh
+	-[ -f $(GLM_FP4_DIR)/site.env ] && bash $(GLM_FP4_DIR)/scripts/stop.sh
 	-$(MAKE) --no-print-directory stop-cache-flusher
 
 status: ## Show running sparkrun containers (+ the kit containers on the head, the worker and the two ring nodes)
