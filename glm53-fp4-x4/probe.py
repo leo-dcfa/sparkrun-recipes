@@ -10,7 +10,8 @@ def env(path):
         if "=" in line:
             k, v = line.split("=", 1); out[k] = v.strip().strip('"')
     return out
-site = env(os.path.join(here, "site.env")); var = env(os.path.join(here, "variants", sys.argv[1] + ".env"))
+site = env(os.path.join(here, "site.env")); import subprocess; var = {"SERVED": subprocess.check_output(["bash", "-c", '. "$1"; printf %s "$SERVED"', "-",
+       os.path.join(here, "variants", sys.argv[1] + ".env")], text=True)}   # variants may source another
 key = env(os.path.expanduser("~/.config/glm53-fp4/api.env"))["VLLM_API_KEY"]
 think = len(sys.argv) > 2 and sys.argv[2] == "1"; mt = int(sys.argv[3]) if len(sys.argv) > 3 else 60
 body = {"model": var["SERVED"], "temperature": 0, "max_tokens": mt,

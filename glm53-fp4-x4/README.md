@@ -22,6 +22,12 @@ Text only (`--language-model-only`), MTP with 5 draft tokens (both model cards),
 
 ## Status 2026-11-02
 
+**DFlash2 instead of MTP (`nvidia-dflash2`, log ~/bench/glm53fp4-dflash2-benchrun.out):** +53% structured, +26% code,
+prose flat, code x4 +33%; drafts accepted 55% of 7 a step. Boot 17 min. **TensorFold `DENSE=fp8`** (the trunk at
+8 bits like FP4-Local's, same EXL3 experts; log ~/bench/glm-tf-tp4-densefp8-bench-*.log) costs 12% structured,
+2% code, 16% prose against q4 (10-19: 187.3 / 125.6 / 99.2), 4-stream aggregates unchanged: at the same trunk
+precision TensorFold still decodes 1.3-1.7x FP4-Local + DFlash2, so the engine, not the 4-bit trunk, is most of the gap.
+
 **`nvidia` (FP4-Local on eugr's b12x build) WORKS.** Boot 11 min the first time (b12x tunes its kernels; cached in the
 `glm53fp4-cache-nvidia` volume after), 42 GiB weights a rank, KV pool 2.9M tokens, 41 GiB free a node serving. Engine
 settings from eugr's `recipes/glm-5.3-flash.yaml` @ 8a102d5b (see variants/nvidia.env for the two we did not take).
@@ -30,6 +36,8 @@ Bench (`bench-run.sh nvidia`, log ~/bench/glm53fp4-nvidia-20261102-1221.log):
 | | structured | code | prose | 4 streams prose / code (aggregate) | cold prefill 8k-144k | TTFT |
 |---|---|---|---|---|---|---|
 | FP4-Local x4 (this) | 84.0 | 71.7 | 48.5 | 100.4 / 132.2 | 2,335-2,648 tok/s | 0.03 s |
+| FP4-Local x4 + DFlash2 (`nvidia-dflash2`, 7 drafts) | 128.7 | 90.7 | 49.7 | 101.9 / 175.4 | 2,476-2,695 tok/s | 0.01 s |
+| TensorFold EXL3 x4, `DENSE=fp8` (2026-11-02) | 163.8 | 123.0 | 82.9 | 258 / 371 | 2,154-2,202 tok/s | 0.09-0.13 s |
 | TensorFold EXL3 x4 (`glm-tf-tp4`, 2026-10-13) | 189.6 | 127.0 | 100.1 | 259 / 372 | 2,237-2,441 tok/s | 0.09-0.12 s |
 
 MTP accepted 54% of drafts (~3.7 tokens a step). CAVEAT: this checkpoint's chat template has no `enable_thinking`
