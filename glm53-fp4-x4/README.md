@@ -43,3 +43,5 @@ reasoning text, while TensorFold's were real thinking-off replies. Tool call `ge
 - `redhat-b12x` (eugr's build): refuses the checkpoint (fused KDA projection with mixed quant schemes).
 
 `probe.py <variant> [thinking 0|1] [max_tokens]`: one short request that prints the text; run it before any bench.
+
+- **2026-11-02: RedHat weights DELETED** from all four nodes (Leo). The `redhat` / `redhat-b12x` variants stay as a record; re-run would need `hf download RedHatAI/GLM-5.3-Flash-NVFP4 --revision fbad79c0` into ~/models on every node.
