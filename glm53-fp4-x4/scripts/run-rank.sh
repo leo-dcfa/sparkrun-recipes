@@ -18,7 +18,7 @@ read -ra RING <<< "$RING_IPS"
 # system NCCL in /lib that it could otherwise pick).
 NCCL_IN_IMAGE=/usr/local/lib/python3.12/dist-packages/nvidia/nccl/lib/libnccl.so.2
 MTP='{"method": "mtp", "num_speculative_tokens": 5}'
-SPEC_CONFIG="${SPEC_CONFIG:-$MTP}"
+SPEC_CONFIG="${SPEC_CONFIG:-${SPEC_DEFAULT:-$MTP}}"   # a variant may set its own default
 KV_BYTES=$(( ${KV_GIB:-24} * 1024 * 1024 * 1024 ))
 
 cmd=(docker run -d --name glm53fp4-tp4

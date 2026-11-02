@@ -19,7 +19,8 @@ S="$HERE/scripts"
 SHARDS=$(python3 -c "import json;print(len(set(json.load(open('$MODEL_DIR/model.safetensors.index.json'))['weight_map'].values())))")
 on() { local r=$1; shift; if [ "$r" = 0 ]; then bash -c "$*"; else ssh -n -o BatchMode=yes "${PEERS[$((r-1))]}" "$*"; fi; }
 say() { echo "$(date +%T) $*"; }
-stop_all() { for r in 3 2 1 0; do on "$r" "docker rm -f glm53fp4-tp4 >/dev/null 2>&1; bash $S/cache-flusher.sh --stop"; done; }
+# stop_all keeps each rank's container log in ~/bench/glm53fp4-last-rank<R>.log before removing the container
+stop_all() { for r in 3 2 1 0; do on "$r" "mkdir -p ~/bench; docker logs glm53fp4-tp4 > ~/bench/glm53fp4-last-rank$r.log 2>&1; docker rm -f glm53fp4-tp4 >/dev/null 2>&1; bash $S/cache-flusher.sh --stop"; done; }
 
 say "1/3 preflight: variant $V, $SERVED, $SHARDS shards, $IMAGE"
 bad=0; nccl_sums=""

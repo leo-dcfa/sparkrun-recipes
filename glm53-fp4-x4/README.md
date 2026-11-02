@@ -22,9 +22,24 @@ Text only (`--language-model-only`), MTP with 5 draft tokens (both model cards),
 
 ## Status 2026-11-02
 
-- `redhat` on stock vLLM 0.32.0: boots in 7 min (47.3 GiB weights a rank, 2.5M-token KV pool, Marlin NVFP4 experts,
-  MTP 5) but answers garbage from the first token at 16.8 tok/s, MTP acceptance 0. Cause: GLM-5.3-Flash attention on
-  SM121 (see variants/redhat.env). Needs a vLLM with the SM12x NoPE sparse-MLA fix (vllm#38476 / #53906, or a patched
-  build such as the local-inference-lab one in eugr's image).
-- `nvidia` not booted yet: its image (eugr/spark-vllm-b12x, a community CI build) waits on Leo's approval.
-- `probe.py <variant> [thinking 0|1] [max_tokens]`: one short request that prints the text, a quick sanity check.
+**`nvidia` (FP4-Local on eugr's b12x build) WORKS.** Boot 11 min the first time (b12x tunes its kernels; cached in the
+`glm53fp4-cache-nvidia` volume after), 42 GiB weights a rank, KV pool 2.9M tokens, 41 GiB free a node serving. Engine
+settings from eugr's `recipes/glm-5.3-flash.yaml` @ 8a102d5b (see variants/nvidia.env for the two we did not take).
+Bench (`bench-run.sh nvidia`, log ~/bench/glm53fp4-nvidia-20261102-1221.log):
+
+| | structured | code | prose | 4 streams prose / code (aggregate) | cold prefill 8k-144k | TTFT |
+|---|---|---|---|---|---|---|
+| FP4-Local x4 (this) | 84.0 | 71.7 | 48.5 | 100.4 / 132.2 | 2,335-2,648 tok/s | 0.03 s |
+| TensorFold EXL3 x4 (`glm-tf-tp4`, 2026-10-13) | 189.6 | 127.0 | 100.1 | 259 / 372 | 2,237-2,441 tok/s | 0.09-0.12 s |
+
+MTP accepted 54% of drafts (~3.7 tokens a step). CAVEAT: this checkpoint's chat template has no `enable_thinking`
+(effort only: low / high / max, default max), so "thinking off" requests still think and vLLM's glm45 parser then
+leaves the reasoning in `content` (a thinking-off "19 + 23" came back "4242"): the decode rows above are mostly
+reasoning text, while TensorFold's were real thinking-off replies. Tool call `get_weather {"city": "Brisbane",
+"days": [0, 1]}` OK.
+
+**RedHat NVFP4 runs on neither engine.**
+- `redhat` (stock vLLM 0.32.0): boots, answers garbage from the first token (SM120 sparse-MLA backend vs GLM's NoPE MLA).
+- `redhat-b12x` (eugr's build): refuses the checkpoint (fused KDA projection with mixed quant schemes).
+
+`probe.py <variant> [thinking 0|1] [max_tokens]`: one short request that prints the text; run it before any bench.
