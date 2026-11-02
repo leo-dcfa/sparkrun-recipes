@@ -25,7 +25,7 @@ say "1/3 preflight: variant $V, $SERVED, $SHARDS shards, $IMAGE"
 bad=0; nccl_sums=""
 for r in 0 1 2 3; do
   out=$(on "$r" "
-    n=\$(ls $MODEL_DIR/*.safetensors 2>/dev/null | wc -l)
+    n=\$(find -L $MODEL_DIR -name '*.safetensors' -not -path '*/.cache/*' 2>/dev/null | wc -l)
     img=\$(docker image inspect -f ok $IMAGE 2>/dev/null || echo missing)
     nccl=\$(sha256sum $NCCL_LIB | cut -c1-16)
     gpu=\$(nvidia-smi --query-compute-apps=pid --format=csv,noheader | wc -l)

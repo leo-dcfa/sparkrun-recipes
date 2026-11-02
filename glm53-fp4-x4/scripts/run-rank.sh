@@ -35,7 +35,8 @@ cmd=(docker run -d --name glm53fp4-tp4
 for e in $VARIANT_ENV; do cmd+=(-e "$e"); done
 [ "$R" = 0 ] && cmd+=(--env-file "$API_KEY_ENV")
 # shellcheck disable=SC2206  # QUANT_ARGS / VARIANT_ARGS are lists of plain flags
-cmd+=("$IMAGE" /model --served-model-name "$SERVED"
+# eugr's image keeps NVIDIA's generic entrypoint (it execs its arguments), vLLM's is `vllm serve`: name it for both.
+cmd+=(--entrypoint vllm "$IMAGE" serve /model --served-model-name "$SERVED"
   --tensor-parallel-size 4 --distributed-executor-backend mp
   --nnodes 4 --node-rank "$R" --master-addr "${RING[0]}" --master-port 29521
   $QUANT_ARGS
