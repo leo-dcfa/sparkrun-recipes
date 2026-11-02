@@ -26,6 +26,7 @@ say "1/3 preflight: variant $V, $SERVED, $SHARDS shards, $IMAGE"
 bad=0; nccl_sums=""
 for r in 0 1 2 3; do
   out=$(on "$r" "
+    [ -z "${DRAFT_DIR:-}" ] || [ -f ${DRAFT_DIR:-/nonexistent}/model.safetensors ] || echo NO_DRAFT
     n=\$(find -L $MODEL_DIR -name '*.safetensors' -not -path '*/.cache/*' 2>/dev/null | wc -l)
     img=\$(docker image inspect -f ok $IMAGE 2>/dev/null || echo missing)
     nccl=\$(sha256sum $NCCL_LIB | cut -c1-16)
@@ -35,6 +36,7 @@ for r in 0 1 2 3; do
     mem=\$(awk '/MemAvailable/{print int(\$2/1048576)}' /proc/meminfo)
     echo \"\$(hostname) shards=\$n image=\$img nccl=\$nccl gpu_procs=\$gpu old_container=\$old swappiness=\$swp free=\${mem}GiB\"")
   echo "  rank $r: $out"
+  case "$out" in *NO_DRAFT*) bad=1 ;; esac
   case "$out" in *" shards=$SHARDS image=ok "*" gpu_procs=0 old_container=0 swappiness=0 "*) ;; *) bad=1 ;; esac
   mem=${out##*free=}; mem=${mem%GiB}; [ "${mem:-0}" -ge "$MIN_START_GIB" ] 2>/dev/null || bad=1
   h=${out#*nccl=}; nccl_sums="$nccl_sums ${h%% *}"

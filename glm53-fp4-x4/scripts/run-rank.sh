@@ -26,13 +26,14 @@ cmd=(docker run -d --name glm53fp4-tp4
   --device /dev/infiniband --cap-add IPC_LOCK --ulimit memlock=-1
   -v "$MODEL_DIR":/model:ro
   -v "$NCCL_LIB":"$NCCL_IN_IMAGE":ro
-  -v "glm53fp4-cache-$V":/root/.cache
+  -v "glm53fp4-cache-${CACHE_VARIANT:-$V}":/root/.cache
   -e TRITON_CACHE_DIR=/root/.cache/triton
   -e HF_HUB_OFFLINE=1 -e TRANSFORMERS_OFFLINE=1 -e VLLM_NO_USAGE_STATS=1 -e DO_NOT_TRACK=1
   -e VLLM_HOST_IP="${RING[$R]}" -e VLLM_NCCL_SO_PATH="$NCCL_IN_IMAGE"
   -e VLLM_WORKER_MULTIPROC_METHOD=fork -e VLLM_ENGINE_READY_TIMEOUT_S=5400
   --env-file "$HERE/nccl.env")
 for e in $VARIANT_ENV; do cmd+=(-e "$e"); done
+[ -n "${DRAFT_DIR:-}" ] && cmd+=(-v "$DRAFT_DIR":/draft:ro)   # a variant's separate draft model
 [ "$R" = 0 ] && cmd+=(--env-file "$API_KEY_ENV")
 # shellcheck disable=SC2206  # QUANT_ARGS / VARIANT_ARGS are lists of plain flags
 # eugr's image keeps NVIDIA's generic entrypoint (it execs its arguments), vLLM's is `vllm serve`: name it for both.
