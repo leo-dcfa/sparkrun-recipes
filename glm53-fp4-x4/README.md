@@ -19,3 +19,12 @@ address and the key file.
 
 Text only (`--language-model-only`), MTP with 5 draft tokens (both model cards), FP8 KV pinned at 24 GiB a rank,
 256K context, 8 sequences. One knob per boot: `MOE_BACKEND`, `SPEC_CONFIG` (`off`), `CTX`, `SEQS`, `KV_GIB`, `EXTRA_ARGS`.
+
+## Status 2026-11-02
+
+- `redhat` on stock vLLM 0.32.0: boots in 7 min (47.3 GiB weights a rank, 2.5M-token KV pool, Marlin NVFP4 experts,
+  MTP 5) but answers garbage from the first token at 16.8 tok/s, MTP acceptance 0. Cause: GLM-5.3-Flash attention on
+  SM121 (see variants/redhat.env). Needs a vLLM with the SM12x NoPE sparse-MLA fix (vllm#38476 / #53906, or a patched
+  build such as the local-inference-lab one in eugr's image).
+- `nvidia` not booted yet: its image (eugr/spark-vllm-b12x, a community CI build) waits on Leo's approval.
+- `probe.py <variant> [thinking 0|1] [max_tokens]`: one short request that prints the text, a quick sanity check.
