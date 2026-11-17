@@ -66,7 +66,7 @@ WORKERS ?= $(WORKER)
 WORKERS4 := $(WORKER) $(WORKER2) $(WORKER3)
 
 .PHONY: help stop status logs list flush patch-sparkrun cache-flusher stop-cache-flusher \
-        flush4 cache-flusher4 d23e-free \
+        flush4 cache-flusher4 \
         ds41x4 ds41x4-pack ds41x4-doctor ds41x4-status logs-ds41x4 stop-ds41x4 \
         minimax-x4 minimax-x4-status logs-minimax-x4 stop-minimax-x4 \
         glm-fp4-sync glm-nvfp4-x4 glm-fp4local-x4 glm-nvfp4-x4-dry glm-fp4local-x4-dry glm-fp4-x4-status logs-glm-fp4-x4 stop-glm-fp4-x4 \
@@ -84,47 +84,10 @@ help: ## Show this help
 #
 # One workload at a time across the whole ring: stop any 2-node lane first. The 3-node lanes (glm-exl3-tp3,
 # deepseek-tp3, glm-tf-tp3, glm-full, ds41x3) were removed 2026-10-13 when d23e joined: a ring of four has no triangle.
-# spark-d23e can also serve Nemotron 3.5 Super VL on its own (below); a 4-node lane needs that GPU, so flush4 refuses
-# while it runs. (The Qwen3.8 Flash-Next single lane that also lived there was retired 2026-10-21.)
-d23e-free:
-	@if ssh -o BatchMode=yes -o ConnectTimeout=10 $(WORKER3) systemctl --user is-active --quiet nemotron-super-vl; then \
-	  echo "spark-d23e is serving Nemotron 3.5 Super VL on its own: make stop-nemotron-super-vl first" >&2; exit 1; fi
-	@if ssh -o BatchMode=yes -o ConnectTimeout=10 $(WORKER3) 'docker ps --format "{{.Names}}"' | grep -qx arete-27b; then \
-	  echo "spark-d23e is serving Arete-27B on its own: make stop-arete first" >&2; exit 1; fi
+# (d23e solo lanes retired 2026-11-18 at Leo's request: Nemotron 3.5 Super VL (make nemotron-super-vl) and Arete-27B
+# (make arete, never launched), with the d23e-free guard that kept the 4-node lanes off a busy d23e.)
 
-# Nemotron 3.5 Super VL 120B-A12B NVFP4 on d23e alone (added 2026-10-19): plotarmordev's single-Spark TensorFold kit
-# @ 23b4bee (reviewed 2026-10-18) in ~/src/nemotron35-super-vl-tensorfold-plotarmor on d23e, a native build (Zig 0.17.0 +
-# CUDA 13 nvcc, no docker) run as the systemd --user unit nemotron-super-vl; API :8888 on d23e's tailnet address with a
-# key (the kit's .env). Needs the whole node (~115 GiB free): stop the -tp4 lanes first, and d23e-free refuses them while it runs.
-nemotron-super-vl: ## Start Nemotron 3.5 Super VL on d23e alone (TensorFold single, :8888 tailnet + key; needs d23e out of the ring)
-	ssh -o BatchMode=yes -o ConnectTimeout=10 $(WORKER3) 'cd ~/src/nemotron35-super-vl-tensorfold-plotarmor && ./start.sh'
-
-stop-nemotron-super-vl: ## Stop d23e's Nemotron 3.5 Super VL lane (frees d23e for the 4-node lanes)
-	-ssh -o BatchMode=yes -o ConnectTimeout=10 $(WORKER3) 'cd ~/src/nemotron35-super-vl-tensorfold-plotarmor && ./stop.sh'
-
-# Arete-27B on d23e alone (added 2026-11-07): NousResearch's Qwen3.8-27B fine-tune @ 108f0afb, BF16 55 GB, no MTP head, in
-# ~/models/Arete-27B on d23e, vLLM 0.32 on one GPU, API :8888 on d23e's tailnet address with a key (site.env + key file on d23e).
-# Needs the whole node: run.sh refuses while the GPU is in use, and d23e-free refuses the -tp4 lanes while it runs.
-ARETE_DIR := $(HOME)/sparkrun-recipes/arete-27b
-arete-sync: ## Copy arete-27b/ to d23e (site.env stays there)
-	ssh -o BatchMode=yes $(WORKER3) 'mkdir -p ~/sparkrun-recipes/arete-27b' && rsync -a --exclude site.env $(ARETE_DIR)/ "$(WORKER3):sparkrun-recipes/arete-27b/"
-
-arete: arete-sync ## Start Arete-27B on d23e alone (vLLM TP1, 262K ctx, :8888 tailnet + key; needs d23e out of the ring)
-	ssh -o BatchMode=yes -o ConnectTimeout=10 $(WORKER3) 'bash ~/sparkrun-recipes/arete-27b/run.sh'
-
-arete-dry: arete-sync ## Print the Arete-27B docker command
-	ssh -o BatchMode=yes -o ConnectTimeout=10 $(WORKER3) 'DRY_RUN=1 bash ~/sparkrun-recipes/arete-27b/run.sh'
-
-arete-status: ## Is Arete-27B up on d23e?
-	@ssh -o BatchMode=yes -o ConnectTimeout=10 $(WORKER3) 'docker ps --format "d23e: {{.Names}} {{.Status}} {{.Image}}"' | grep -w arete-27b || echo "d23e: arete-27b not running"
-
-logs-arete: ## Follow Arete-27B's log
-	ssh -o BatchMode=yes -o ConnectTimeout=10 $(WORKER3) 'docker logs -f arete-27b'
-
-stop-arete: ## Stop Arete-27B (frees d23e for the 4-node lanes)
-	-ssh -o BatchMode=yes -o ConnectTimeout=10 $(WORKER3) 'bash ~/sparkrun-recipes/arete-27b/stop.sh'
-
-flush4: d23e-free ## flush on all four nodes (the 4-node lanes' prerequisite; refuses while d23e serves Super VL on its own)
+flush4: ## flush on all four nodes (the 4-node lanes' prerequisite)
 	@$(MAKE) --no-print-directory flush WORKERS="$(WORKERS4)"
 
 cache-flusher4: ## cache-flusher on all four nodes
