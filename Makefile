@@ -183,6 +183,36 @@ logs-ds41-tf-tp4: ## Tail the DS4.1 TensorFold rank-0 container
 stop-ds41-tf-tp4: ## Stop the DS4.1 TensorFold lane (the kit's stop.sh: all four ranks by exact name; image, weights and NFS export stay)
 	-cd $(DS41TF4_DIR) && ./stop.sh
 
+# DeepSeek-V4.1-Flash-1017 on vLLM, FOUR nodes, via christopherowen/spark-ds41f release 1120 (tag spark-ds41f-1120 = d3d40d94,
+# reviewed 2026-11-21, re-checked 2026-11-22) + Leo's site branch leo-1120 on top: no passwordless sudo (memguard as a systemd
+# --user unit, linger on; drop_caches + compact_memory through two narrow sudoers rules), Gloo/TP/NCCL on ring0, no GLP, the stock
+# 6.17 4K kernel at 1M ctx / 16 seqs / KV 10.5 GiB. ~/src/spark-ds41f on all four; origin = a local bare mirror ~/git/spark-ds41f.git
+# on each node (f31f's remote `upstream` = GitHub; push leo-1120 to the workers' mirrors, then `cluster sync --apply`). Image
+# spark-ds41f:1120 built here (bin/spark build image --apply) and copied by `cluster sync`. Serves 0.0.0.0:8888 with NO auth,
+# served name deepseek-v4.1-flash: jspark3-api-guard (nft) is the access control; same port as ds41-tf-tp4 (one at a time).
+# Bench 2026-11-22: c1 structured 203 / code 148 / prose 112 tok/s, prefill ~8.7k tok/s (ds41-tf-tp4: 162 / 102 / 89, ~2.9k).
+DS41F_DIR := $(HOME)/src/spark-ds41f
+DS41F := cd $(DS41F_DIR) && env -u GITHUB_TOKEN -u GH_TOKEN -u HF_TOKEN bin/spark --cluster-config config/cluster.json
+
+ds41f-tp4: ## Launch DeepSeek-V4.1-Flash-1017 on spark-ds41f (vLLM) on FOUR nodes (switchless ring, 1M ctx, 16 at once, :8888 no auth behind jspark3-api-guard, served deepseek-v4.1-flash; boot ~3 min warm, ~25 min after a JIT cache clear)
+	@systemctl is-active --quiet jspark3-api-guard || { echo "jspark3-api-guard is not active: :8888 would be open to the LAN"; exit 1; }
+	@other=$$(docker ps --format '{{.Names}}' | grep -v '^spark-ds41f$$'); [ -z "$$other" ] || { echo "another lane runs on the head ($$other): make stop first"; exit 1; }
+	@for w in $(WORKERS4); do other=$$(ssh -o BatchMode=yes -o ConnectTimeout=10 $$w "docker ps --format '{{.Names}}'" | grep -v '^spark-ds41f$$'); [ -z "$$other" ] || { echo "another lane runs on $$w ($$other): make stop first"; exit 1; }; done
+	$(DS41F) cluster start --replace --apply
+
+ds41f-tp4-plan: ## Preflight and print the spark-ds41f start plan (changes nothing)
+	$(DS41F) cluster start --verbose
+
+ds41f-tp4-status: ## Is the spark-ds41f lane serving (containers on every node + the head's API)?
+	$(DS41F) status
+	@curl -s -m 5 http://127.0.0.1:8888/v1/models | grep -q deepseek-v4.1-flash && echo "API: serving on :8888" || echo "API: not answering on :8888"
+
+logs-ds41f-tp4: ## Follow the spark-ds41f rank-0 container
+	docker logs -f --tail 200 spark-ds41f
+
+stop-ds41f-tp4: ## Stop the spark-ds41f lane (exact containers + memguards on all four; containers kept for inspection, image and weights stay)
+	-$(DS41F) cluster stop --apply
+
 # MiniMax-M3.1-Flash on FOUR nodes (added 2026-10-24): MiniMax's own QAT release (NVFP4 experts, MXFP8 dense, 252 GB,
 # weights 76faee1b in ~/models/MiniMax-M3.1-Flash on every node) on vLLM's MiniMax-M3.1 image (PR 63232 build, pulled by
 # digest, tagged vllm/vllm-openai:minimax-m31-flash-86f582da). Leo's public recipe leo-dcfa/minimax-m31-flash-4x-spark,
@@ -318,11 +348,12 @@ stop-cache-flusher: ## Stop the page-cache flusher on every node (it also exits 
 	-[ -f $(HOME)/.cache_flusher.pid ] && kill $$(cat $(HOME)/.cache_flusher.pid) 2>/dev/null; true
 	-for w in $(WORKERS4); do ssh -o BatchMode=yes -o ConnectTimeout=10 $$w '[ -f ~/.cache_flusher.pid ] && kill $$(cat ~/.cache_flusher.pid) 2>/dev/null; true'; done
 
-stop: ## Stop all workloads on the cluster (sparkrun lanes + the TensorFold GLM and DS4.1, SGLang DS4.1 and MiniMax lanes, 2- and 4-node; not d23e's standalone lane)
+stop: ## Stop all workloads on the cluster (sparkrun lanes + the TensorFold GLM and DS4.1, spark-ds41f DS4.1, SGLang DS4.1 and MiniMax lanes, 2- and 4-node; not d23e's standalone lane)
 	$(SPARKRUN) stop --all --cluster $(CLUSTER)
 	-cd $(GLM_TF4_DIR) && ./stop.sh
 	-cd $(DS41X4_DIR) && [ -f .env.tp4 ] && ./start-tp4.sh stop
 	-cd $(DS41TF4_DIR) && [ -f scripts/local.sh ] && ./stop.sh
+	-[ -f $(DS41F_DIR)/config/nodes-ring4.local.json ] && $(MAKE) --no-print-directory stop-ds41f-tp4
 	-cd $(M31F_DIR) && [ -f site.env ] && bash scripts/stop.sh
 	-[ -f $(GLM_FP4_DIR)/site.env ] && bash $(GLM_FP4_DIR)/scripts/stop.sh
 	-$(MAKE) --no-print-directory stop-cache-flusher
