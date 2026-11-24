@@ -1,7 +1,7 @@
 # Makefile — convenience wrappers for the lanes Leo runs day-to-day on the GB10 homelab
 # (spark-f31f head; 2-node lanes on f31f + d306, 4-node lanes on the switchless CX7 ring).
 #
-# make glm-tf-tp4                      # GLM-5.3-Flash on TensorFold on all four nodes (switchless ring), :8888, 1M ctx
+# make glm-tf-tp4                      # GLM-5.3-Flash on TensorFold on all four nodes (own recipe glm53-tf-x4/), :8888, 1M ctx
 # make minimax-x4                      # MiniMax-M3.1-Flash on all four nodes (vLLM, the minimax-m31-flash-4x-spark recipe), :8000
 # make glm-nvfp4-x4 / glm-fp4local-x4  # GLM-5.3-Flash FP4 on all four nodes (vLLM; RedHatAI NVFP4 / NVIDIA FP4-Local), :8000
 # make stop                            # stop everything on the cluster
@@ -91,18 +91,17 @@ flush4: ## flush on all four nodes (the 4-node lanes' prerequisite)
 cache-flusher4: ## cache-flusher on all four nodes
 	@$(MAKE) --no-print-directory cache-flusher WORKERS="$(WORKERS4)"
 
-# GLM-5.3-Flash on TensorFold, FOUR nodes: the kit's upstream tp4 branch (d220030, EXPERIMENTAL upstream, reviewed
-# 2026-10-13), cloned on its own as ~/src/glm53-tensorfold-miaai-tp4 so the 2-node lane keeps main. It is v1.10 + ten
-# TP2-4 patches (0098-0109: the RoCE all-gather relayed round the ring, split-prefill exchanges round it, own-row DSA
-# front, micro-batches, decode side stream); it lacks main's later BadAd84 kernels and FILL_ROWS.
-# start-tp4-switchless.sh = start.sh with TP=4 COMM=roce FABRIC_EXPECT=ring: it finds the ring from the shared subnets
-# and refuses workers out of ring order. scripts/local.sh: WORKER d306 (link C), WORKER2 the atom (across: its ring0
-# 10.100.0.3), WORKER3 d23e (link D), MASTER_ADDR/SOCKET_IFNAME on ring0, its own IMAGE tag
-# (tensorfold-glm53:v0.6.0-tp4, so the 2-node lane's image is untouched) and SERVED_NAME GLM-5.3-Flash-EXL3-TP4.
-# Container glm53-flash-tf on every rank, :8888. Kit defaults: 8 at once, KV pool 32 GiB, DFlash2.
-GLM_TF4_DIR := $(HOME)/src/glm53-tensorfold-miaai-tp4
+# GLM-5.3-Flash on TensorFold, FOUR nodes: Leo's own recipe since 2026-11-25, glm53-tf-x4/ in this repo (ORIGIN.md there:
+# adopted from the MiaAI-Lab kit's tp4 branch @ d220030, no upstream remote). It is kit v1.10 + ten TP2-4 patches (0098-0109:
+# the RoCE all-gather relayed round the ring, split-prefill exchanges round it, own-row DSA front, micro-batches, decode
+# side stream). start-tp4-switchless.sh = start.sh with TP=4 COMM=roce FABRIC_EXPECT=ring: it finds the ring from the
+# shared subnets and refuses workers out of ring order. scripts/local.sh: WORKER d306 (link C), WORKER2 the atom (across:
+# its ring0 10.100.0.3), WORKER3 d23e (link D), MASTER_ADDR/SOCKET_IFNAME on ring0, IMAGE tensorfold-glm53:v0.6.0-tp4,
+# PULL=0 and SERVED_NAME GLM-5.3-Flash-EXL3-TP4. Container glm53-flash-tf on every rank, :8888. Defaults: 8 at once, KV
+# pool 32 GiB, DFlash2.
+GLM_TF4_DIR := $(HOME)/sparkrun-recipes/glm53-tf-x4
 
-glm-tf-tp4: flush4 cache-flusher4 ## Launch GLM-5.3-Flash on TensorFold on FOUR nodes (tp4 branch, switchless ring, experimental, :8888, 1M ctx, served GLM-5.3-Flash-EXL3-TP4)
+glm-tf-tp4: flush4 cache-flusher4 ## Launch GLM-5.3-Flash on TensorFold on FOUR nodes (own recipe glm53-tf-x4, switchless ring, :8888, 1M ctx, served GLM-5.3-Flash-EXL3-TP4)
 	cd $(GLM_TF4_DIR) && ./start-tp4-switchless.sh
 
 glm-tf-tp4-dry: ## Print the ring found and every rank's docker command for the 4-node TensorFold lane (DRY_RUN=1; writes only NCCL graph files)
@@ -115,7 +114,7 @@ glm-tf-tp4-status: ## Is the 4-node TensorFold lane serving (all four ranks)?
 logs-glm-tf-tp4: ## Tail the 4-node TensorFold rank-0 container
 	docker logs -f --tail 200 glm53-flash-tf
 
-stop-glm-tf-tp4: ## Stop the 4-node TensorFold lane (the tp4 clone's stop.sh: all four ranks)
+stop-glm-tf-tp4: ## Stop the 4-node TensorFold lane (the recipe's stop.sh: all four ranks)
 	-cd $(GLM_TF4_DIR) && ./stop.sh
 
 # (Retired 2026-11-25 at Leo's request ("I want to have my own recipes only now"): the MiaAI SGLang DS4.1 lane `make ds41x4`
@@ -123,37 +122,8 @@ stop-glm-tf-tp4: ## Stop the 4-node TensorFold lane (the tp4 clone's stop.sh: al
 #  volumes) and the gr8 FULL GLM-5.3 lane `make gr8-tp4` (bertholomus/glm-5.3-exlr8-4x-spark; clones, image and the model
 #  volumes on all four nodes). Gone with them, never in this Makefile: MiaAI's Qwen dual/single, full GLM, Nemotron Bolt and
 #  Ornith TensorFold kits. Site files: ~/src/.retired/mia-kits-gr8-site-<host>-20261125.tgz. Targets are in git history.
-#  DS4.1 is `make ds41f-tp4` (default) with `make ds41-tf-tp4` kept; ~/dsv41-engram-1017 stays for the TensorFold lane.)
-
-# DeepSeek-V4.1-Flash-1017 on TensorFold, FOUR nodes (added 2026-10-29): MiaAI-Lab/DeepSeek-V4.1-Flash-1017-4x-DGX-Sparks-
-# TensorFold @ 476bbc7 (reviewed 2026-10-26 at 6beaad9 and 2026-10-29 to 476bbc7), ~/src/ds41-1017-tensorfold-miaai on the
-# head only. Engine bertholomus/TensorFold @ 59402086 + 36 patches, kernel kit bertholomus/deepseek-v4.1-tensorfold-tp4-
-# 4xgb10 @ 6033ea48 (MANIFEST-checked), image tensorfold-dsv41:native-<patches hash> built on the head from the NGC base
-# pinned by digest in scripts/local.sh, docker save|load to the workers. start-switchless.sh = start.sh with
-# FABRIC_EXPECT=ring; it runs scripts/prepare.sh itself when the prepared marker is stale (prepare needs hf: PATH below).
-# Native 1017 weights @ 1bae0e10 hard-linked into HF_CACHE=~/hf-dsv41; the workers read the checkpoint, their ~80 GB rank
-# weight file and the kit over NFS from f31f (nfs-kernel-server, /etc/exports.d/dsv41-1017.exports: ~/hf-dsv41 ro to the
-# three ring addresses, NFS_PATH=/), and Engram's tables from their own ~/NewModels/DeepSeek-V4.1-Flash-1017.
-# Bootstrap on ring0, 1M ctx per request, 2M-token pool, 16 at once, DSpark drafts, vision; API on f31f's tailnet :8888
-# with NO auth (jspark3-api-guard), served DeepSeek-V4.1-Flash-1017. Thinking on, effort low|high|max (default max),
-# off = enable_thinking false. Boot ~2.5 min. Container dsv41-1017-tf; this kit's stop.sh matches its exact name only.
-DS41TF4_DIR := $(HOME)/src/ds41-1017-tensorfold-miaai
-
-ds41-tf-tp4: flush4 cache-flusher4 ## Launch DeepSeek-V4.1-Flash-1017 on TensorFold on FOUR nodes (MiaAI 4x kit, switchless ring, 1M ctx, 16 at once, :8888 no auth, served DeepSeek-V4.1-Flash-1017; boot ~2.5 min)
-	cd $(DS41TF4_DIR) && PATH="$(HOME)/.local/bin:$$PATH" ./start-switchless.sh
-
-ds41-tf-tp4-dry: ## Print the ring found and every rank's docker command for the DS4.1 TensorFold lane (DRY_RUN=1; changes nothing)
-	cd $(DS41TF4_DIR) && PATH="$(HOME)/.local/bin:$$PATH" DRY_RUN=1 ./start-switchless.sh
-
-ds41-tf-tp4-status: ## Is the DS4.1 TensorFold lane serving (all four ranks)?
-	@docker ps --filter name=dsv41-1017-tf --format "f31f: {{.Names}} {{.Status}} {{.Image}}"
-	@for w in $(WORKERS4); do ssh -o BatchMode=yes -o ConnectTimeout=5 $$w "docker ps --filter name=dsv41-1017-tf --format '$$w: {{.Names}} {{.Status}} {{.Image}}'"; done
-
-logs-ds41-tf-tp4: ## Tail the DS4.1 TensorFold rank-0 container
-	docker logs -f --tail 200 dsv41-1017-tf
-
-stop-ds41-tf-tp4: ## Stop the DS4.1 TensorFold lane (the kit's stop.sh: all four ranks by exact name; image, weights and NFS export stay)
-	-cd $(DS41TF4_DIR) && ./stop.sh
+#  The same day the MiaAI DS4.1 TensorFold lane `make ds41-tf-tp4` went too (clone, image, rank files, ~/dsv41-engram-1017,
+#  the dsv41-hf volumes; site file in ~/src/.retired/ds41-1017-tensorfold-site-20261125.tgz). DS4.1 is `make ds41f-tp4`.)
 
 # DeepSeek-V4.1-Flash-1017 on vLLM, FOUR nodes, via christopherowen/spark-ds41f release 1120 (tag spark-ds41f-1120 = d3d40d94,
 # reviewed 2026-11-21, re-checked 2026-11-22) + Leo's site branch leo-1120 on top: no passwordless sudo (memguard as a systemd
@@ -161,7 +131,7 @@ stop-ds41-tf-tp4: ## Stop the DS4.1 TensorFold lane (the kit's stop.sh: all four
 # 6.17 4K kernel at 1M ctx / 16 seqs / KV 10.5 GiB. ~/src/spark-ds41f on all four; origin = a local bare mirror ~/git/spark-ds41f.git
 # on each node (f31f's remote `upstream` = GitHub; push leo-1120 to the workers' mirrors, then `cluster sync --apply`). Image
 # spark-ds41f:1120 built here (bin/spark build image --apply) and copied by `cluster sync`. Serves 0.0.0.0:8888 with NO auth,
-# served name deepseek-v4.1-flash: jspark3-api-guard (nft) is the access control; same port as ds41-tf-tp4 (one at a time).
+# served name deepseek-v4.1-flash: jspark3-api-guard (nft) is the access control; same port as glm-tf-tp4 (one at a time).
 # Bench 2026-11-22: c1 structured 203 / code 148 / prose 112 tok/s, prefill ~8.7k tok/s (ds41-tf-tp4: 162 / 102 / 89, ~2.9k).
 DS41F_DIR := $(HOME)/src/spark-ds41f
 DS41F := cd $(DS41F_DIR) && env -u GITHUB_TOKEN -u GH_TOKEN -u HF_TOKEN bin/spark --cluster-config config/cluster.json
@@ -320,10 +290,9 @@ stop-cache-flusher: ## Stop the page-cache flusher on every node (it also exits 
 	-[ -f $(HOME)/.cache_flusher.pid ] && kill $$(cat $(HOME)/.cache_flusher.pid) 2>/dev/null; true
 	-for w in $(WORKERS4); do ssh -o BatchMode=yes -o ConnectTimeout=10 $$w '[ -f ~/.cache_flusher.pid ] && kill $$(cat ~/.cache_flusher.pid) 2>/dev/null; true'; done
 
-stop: ## Stop all workloads on the cluster (sparkrun lanes + the TensorFold GLM and DS4.1, spark-ds41f DS4.1 and MiniMax lanes, 2- and 4-node; not d23e's standalone lane)
+stop: ## Stop all workloads on the cluster (sparkrun lanes + the TensorFold GLM, spark-ds41f DS4.1, MiniMax and GLM FP4 lanes, 2- and 4-node; not d23e's standalone lane)
 	$(SPARKRUN) stop --all --cluster $(CLUSTER)
 	-cd $(GLM_TF4_DIR) && ./stop.sh
-	-cd $(DS41TF4_DIR) && [ -f scripts/local.sh ] && ./stop.sh
 	-[ -f $(DS41F_DIR)/config/nodes-ring4.local.json ] && $(MAKE) --no-print-directory stop-ds41f-tp4
 	-cd $(M31F_DIR) && [ -f site.env ] && bash scripts/stop.sh
 	-[ -f $(GLM_FP4_DIR)/site.env ] && bash $(GLM_FP4_DIR)/scripts/stop.sh
