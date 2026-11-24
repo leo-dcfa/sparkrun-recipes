@@ -2,7 +2,6 @@
 # (spark-f31f head; 2-node lanes on f31f + d306, 4-node lanes on the switchless CX7 ring).
 #
 # make glm-tf-tp4                      # GLM-5.3-Flash on TensorFold on all four nodes (switchless ring), :8888, 1M ctx
-# make ds41x4                          # DeepSeek-V4.1-Flash native weights on all four nodes (MiaAI SGLang kit), :8000
 # make minimax-x4                      # MiniMax-M3.1-Flash on all four nodes (vLLM, the minimax-m31-flash-4x-spark recipe), :8000
 # make glm-nvfp4-x4 / glm-fp4local-x4  # GLM-5.3-Flash FP4 on all four nodes (vLLM; RedHatAI NVFP4 / NVIDIA FP4-Local), :8000
 # make stop                            # stop everything on the cluster
@@ -67,7 +66,6 @@ WORKERS4 := $(WORKER) $(WORKER2) $(WORKER3)
 
 .PHONY: help stop status logs list flush patch-sparkrun cache-flusher stop-cache-flusher \
         flush4 cache-flusher4 \
-        ds41x4 ds41x4-pack ds41x4-doctor ds41x4-status logs-ds41x4 stop-ds41x4 \
         minimax-x4 minimax-x4-status logs-minimax-x4 stop-minimax-x4 \
         glm-fp4-sync glm-nvfp4-x4 glm-fp4local-x4 glm-nvfp4-x4-dry glm-fp4local-x4-dry glm-fp4-x4-status logs-glm-fp4-x4 stop-glm-fp4-x4 \
         glm-tf-tp4 glm-tf-tp4-dry glm-tf-tp4-status logs-glm-tf-tp4 stop-glm-tf-tp4
@@ -120,37 +118,12 @@ logs-glm-tf-tp4: ## Tail the 4-node TensorFold rank-0 container
 stop-glm-tf-tp4: ## Stop the 4-node TensorFold lane (the tp4 clone's stop.sh: all four ranks)
 	-cd $(GLM_TF4_DIR) && ./stop.sh
 
-# DeepSeek-V4.1-Flash NATIVE weights on FOUR nodes: MiaAI-Lab/DeepSeek-v4.1-Flash-DGX-Sparks @ 64b02de (SGLang, AGPL-3.0;
-# weights deepseek-ai/DeepSeek-V4.1-Flash-1017, MIT), ~/src/ds41-sglang-miaai, its TP4 profile: start-tp4.sh = start.sh
-# with .env.tp4 (= .env.tp4.example + a LEO block at the end that wins), state-tp4/, logs-tp4/.
-# Switchless ring: NCCL_SWITCHLESS_RING_ONLY=1 with a
-# patched NCCL 2.30.7 (FujitsuPolycom/sparkring dual-PCI-domain patch, built by ~/src/build-nccl-ring.sh, identical
-# ~/nccl-2.30.7 on all four nodes, bind-mounted over the image's pip NCCL), NCCL ring in rank order f31f -> d306 ->
-# atom -> d23e, bootstrap (Gloo, NCCL socket, DIST_INIT_ADDR) on ring0. Image dsv41-4x-spark:local from
-# `./start-tp4.sh build` on all four (rollback tag dsv41-4x-spark:cad252b), EP_SIZE=2; full local checkpoint on every node
-# (~/NewModels/DeepSeek-V4.1-Flash-1017, NFS_SHARE=0, workers through the dsv41-local-weights-1017 bind volume);
-# Engram rows r?of4 in ~/dsv41-engram-1017 (the fb2764a5 weights and packs were deleted 2026-10-19); 1M ctx,
-# 8M-token KV pin, 16 running requests, :8000 behind API_KEY. The kit's stop removes containers by the SUBSTRING
-# dsv41-; that once also caught the 2-node EXL3 lane's dsv41-exl3-* (retired 2026-10-18).
-DS41X4_DIR := $(HOME)/src/ds41-sglang-miaai
-
-ds41x4-pack: ## One-time/after a TP or weights change: pack each rank's Engram rows (r?of4, ~50 GB/node) to NVMe on all four nodes
-	cd $(DS41X4_DIR) && ./start-tp4.sh pack
-
-ds41x4-doctor: ## Preflight the DS4.1 4-node ring lane (ssh, docker, IB ports + common GID, patched NCCL, weights, images; launches nothing)
-	cd $(DS41X4_DIR) && ./start-tp4.sh doctor
-
-ds41x4: flush4 cache-flusher4 ## Launch DeepSeek-V4.1-Flash native on FOUR nodes (MiaAI SGLang kit start-tp4.sh, switchless ring, TP4/EP2, 1M ctx, served deepseek-v4.1-flash-1017; boot ~13 min)
-	cd $(DS41X4_DIR) && ./start-tp4.sh serve
-
-ds41x4-status: ## Status of the DS4.1 4-node lane
-	cd $(DS41X4_DIR) && ./start-tp4.sh status
-
-logs-ds41x4: ## Tail the DS4.1 4-node head container
-	cd $(DS41X4_DIR) && ./start-tp4.sh logs
-
-stop-ds41x4: ## Stop the DS4.1 4-node lane (all four ranks; see the substring hazard above)
-	-cd $(DS41X4_DIR) && ./start-tp4.sh stop
+# (Retired 2026-11-25 at Leo's request ("I want to have my own recipes only now"): the MiaAI SGLang DS4.1 lane `make ds41x4`
+#  (+ -pack/-doctor/-status, logs-, stop-; ~/src/ds41-sglang-miaai, images dsv41-4x-spark:*, the dsv41-local-weights-1017
+#  volumes) and the gr8 FULL GLM-5.3 lane `make gr8-tp4` (bertholomus/glm-5.3-exlr8-4x-spark; clones, image and the model
+#  volumes on all four nodes). Gone with them, never in this Makefile: MiaAI's Qwen dual/single, full GLM, Nemotron Bolt and
+#  Ornith TensorFold kits. Site files: ~/src/.retired/mia-kits-gr8-site-<host>-20261125.tgz. Targets are in git history.
+#  DS4.1 is `make ds41f-tp4` (default) with `make ds41-tf-tp4` kept; ~/dsv41-engram-1017 stays for the TensorFold lane.)
 
 # DeepSeek-V4.1-Flash-1017 on TensorFold, FOUR nodes (added 2026-10-29): MiaAI-Lab/DeepSeek-V4.1-Flash-1017-4x-DGX-Sparks-
 # TensorFold @ 476bbc7 (reviewed 2026-10-26 at 6beaad9 and 2026-10-29 to 476bbc7), ~/src/ds41-1017-tensorfold-miaai on the
@@ -163,8 +136,7 @@ stop-ds41x4: ## Stop the DS4.1 4-node lane (all four ranks; see the substring ha
 # three ring addresses, NFS_PATH=/), and Engram's tables from their own ~/NewModels/DeepSeek-V4.1-Flash-1017.
 # Bootstrap on ring0, 1M ctx per request, 2M-token pool, 16 at once, DSpark drafts, vision; API on f31f's tailnet :8888
 # with NO auth (jspark3-api-guard), served DeepSeek-V4.1-Flash-1017. Thinking on, effort low|high|max (default max),
-# off = enable_thinking false. Boot ~2.5 min. Container dsv41-1017-tf: the SGLang kit's stop (stop-ds41x4) removes by
-# the SUBSTRING dsv41-, so it kills this lane too; this kit's stop.sh matches its exact name only.
+# off = enable_thinking false. Boot ~2.5 min. Container dsv41-1017-tf; this kit's stop.sh matches its exact name only.
 DS41TF4_DIR := $(HOME)/src/ds41-1017-tensorfold-miaai
 
 ds41-tf-tp4: flush4 cache-flusher4 ## Launch DeepSeek-V4.1-Flash-1017 on TensorFold on FOUR nodes (MiaAI 4x kit, switchless ring, 1M ctx, 16 at once, :8888 no auth, served DeepSeek-V4.1-Flash-1017; boot ~2.5 min)
@@ -348,10 +320,9 @@ stop-cache-flusher: ## Stop the page-cache flusher on every node (it also exits 
 	-[ -f $(HOME)/.cache_flusher.pid ] && kill $$(cat $(HOME)/.cache_flusher.pid) 2>/dev/null; true
 	-for w in $(WORKERS4); do ssh -o BatchMode=yes -o ConnectTimeout=10 $$w '[ -f ~/.cache_flusher.pid ] && kill $$(cat ~/.cache_flusher.pid) 2>/dev/null; true'; done
 
-stop: ## Stop all workloads on the cluster (sparkrun lanes + the TensorFold GLM and DS4.1, spark-ds41f DS4.1, SGLang DS4.1 and MiniMax lanes, 2- and 4-node; not d23e's standalone lane)
+stop: ## Stop all workloads on the cluster (sparkrun lanes + the TensorFold GLM and DS4.1, spark-ds41f DS4.1 and MiniMax lanes, 2- and 4-node; not d23e's standalone lane)
 	$(SPARKRUN) stop --all --cluster $(CLUSTER)
 	-cd $(GLM_TF4_DIR) && ./stop.sh
-	-cd $(DS41X4_DIR) && [ -f .env.tp4 ] && ./start-tp4.sh stop
 	-cd $(DS41TF4_DIR) && [ -f scripts/local.sh ] && ./stop.sh
 	-[ -f $(DS41F_DIR)/config/nodes-ring4.local.json ] && $(MAKE) --no-print-directory stop-ds41f-tp4
 	-cd $(M31F_DIR) && [ -f site.env ] && bash scripts/stop.sh
