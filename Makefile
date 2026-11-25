@@ -96,7 +96,7 @@ cache-flusher4: ## cache-flusher on all four nodes
 # the RoCE all-gather relayed round the ring, split-prefill exchanges round it, own-row DSA front, micro-batches, decode
 # side stream). start-tp4-switchless.sh = start.sh with TP=4 COMM=roce FABRIC_EXPECT=ring: it finds the ring from the
 # shared subnets and refuses workers out of ring order. scripts/local.sh: WORKER d306 (link C), WORKER2 the atom (across:
-# its ring0 10.100.0.3), WORKER3 d23e (link D), MASTER_ADDR/SOCKET_IFNAME on ring0, IMAGE tensorfold-glm53:v0.6.0-tp4,
+# its ring0 10.100.0.3), WORKER3 d23e (link D), MASTER_ADDR/SOCKET_IFNAME on ring0, IMAGE glm53-flash-tensorfold:c4646171-<patches hash> (built locally by prepare.sh),
 # PULL=0 and SERVED_NAME GLM-5.3-Flash-EXL3-TP4. Container glm53-flash-tf on every rank, :8888. Defaults: 8 at once, KV
 # pool 32 GiB, DFlash2.
 GLM_TF4_DIR := $(HOME)/src/glm53-flash-tensorfold-4x-spark
