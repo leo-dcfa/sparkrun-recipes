@@ -1,7 +1,7 @@
 # Makefile — convenience wrappers for the lanes Leo runs day-to-day on the GB10 homelab
 # (spark-f31f head; 2-node lanes on f31f + d306, 4-node lanes on the switchless CX7 ring).
 #
-# make glm-tf-tp4                      # GLM-5.3-Flash on TensorFold on all four nodes (own recipe, ~/homelab-recipes/glm53-tf-x4), :8888, 1M ctx
+# make glm-tf-tp4                      # GLM-5.3-Flash on TensorFold on all four nodes (own recipe, ~/src/glm53-flash-tensorfold-4x-spark), :8888, 1M ctx
 # make minimax-x4                      # MiniMax-M3.1-Flash on all four nodes (vLLM, the minimax-m31-flash-4x-spark recipe), :8000
 # make glm-nvfp4-x4 / glm-fp4local-x4  # GLM-5.3-Flash FP4 on all four nodes (vLLM; RedHatAI NVFP4 / NVIDIA FP4-Local), :8000
 # make stop                            # stop everything on the cluster
@@ -91,7 +91,7 @@ flush4: ## flush on all four nodes (the 4-node lanes' prerequisite)
 cache-flusher4: ## cache-flusher on all four nodes
 	@$(MAKE) --no-print-directory cache-flusher WORKERS="$(WORKERS4)"
 
-# GLM-5.3-Flash on TensorFold, FOUR nodes: Leo's own recipe since 2026-11-25, ~/homelab-recipes/glm53-tf-x4 (repo leo-dcfa/homelab-recipes; ORIGIN.md there:
+# GLM-5.3-Flash on TensorFold, FOUR nodes: Leo's own recipe since 2026-11-25, ~/src/glm53-flash-tensorfold-4x-spark (its own repo, leo-dcfa/glm53-flash-tensorfold-4x-spark; ORIGIN.md there:
 # adopted from the MiaAI-Lab kit's tp4 branch @ d220030, no upstream remote). It is kit v1.10 + ten TP2-4 patches (0098-0109:
 # the RoCE all-gather relayed round the ring, split-prefill exchanges round it, own-row DSA front, micro-batches, decode
 # side stream). start-tp4-switchless.sh = start.sh with TP=4 COMM=roce FABRIC_EXPECT=ring: it finds the ring from the
@@ -99,9 +99,9 @@ cache-flusher4: ## cache-flusher on all four nodes
 # its ring0 10.100.0.3), WORKER3 d23e (link D), MASTER_ADDR/SOCKET_IFNAME on ring0, IMAGE tensorfold-glm53:v0.6.0-tp4,
 # PULL=0 and SERVED_NAME GLM-5.3-Flash-EXL3-TP4. Container glm53-flash-tf on every rank, :8888. Defaults: 8 at once, KV
 # pool 32 GiB, DFlash2.
-GLM_TF4_DIR := $(HOME)/homelab-recipes/glm53-tf-x4
+GLM_TF4_DIR := $(HOME)/src/glm53-flash-tensorfold-4x-spark
 
-glm-tf-tp4: flush4 cache-flusher4 ## Launch GLM-5.3-Flash on TensorFold on FOUR nodes (own recipe glm53-tf-x4, switchless ring, :8888, 1M ctx, served GLM-5.3-Flash-EXL3-TP4)
+glm-tf-tp4: flush4 cache-flusher4 ## Launch GLM-5.3-Flash on TensorFold on FOUR nodes (own recipe, switchless ring, :8888, 1M ctx, served GLM-5.3-Flash-EXL3-TP4)
 	cd $(GLM_TF4_DIR) && ./start-tp4-switchless.sh
 
 glm-tf-tp4-dry: ## Print the ring found and every rank's docker command for the 4-node TensorFold lane (DRY_RUN=1; writes only NCCL graph files)
