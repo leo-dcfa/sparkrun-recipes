@@ -3,7 +3,6 @@
 #
 # make glm-tf-tp4                      # GLM-5.3-Flash on TensorFold on all four nodes (own recipe, ~/src/glm53-flash-tensorfold-4x-spark), :8888, 1M ctx
 # make glm-fp4-tf-tp4                  # GLM-5.3-Flash FP4-Local (NVIDIA) on native TensorFold on all four nodes (own recipe, ~/src/glm53-flash-fp4-tensorfold-4x-spark), :8888, 240K ctx
-# make minimax-x4                      # MiniMax-M3.1-Flash on all four nodes (vLLM, the minimax-m31-flash-4x-spark recipe), :8000
 # make glm-nvfp4-x4 / glm-fp4local-x4  # GLM-5.3-Flash FP4 on all four nodes (vLLM; RedHatAI NVFP4 / NVIDIA FP4-Local), :8000
 # make stop                            # stop everything on the cluster
 #
@@ -27,6 +26,8 @@ export PATH := $(HOME)/.local/bin:$(PATH)
 #  clones' site files are in ~/src/.retired/ds4-flash-site-20261017.tgz. DeepSeek V4.1 is the DeepSeek here now.)
 # (MiniMax-M2.7 retired 2026-08-29 — was @official/minimax-m2.7-nvfp4-vllm; Leo stopped using it.)
 # (MiniMax-M3 REAP25 retired 2026-07-24 — was @experimental/minimax-m3-v0-nvfp4-2x-reap25.)
+# (MiniMax-M3.1-Flash x4 retired 2026-12-03: was `make minimax-x4`, the leo-dcfa/minimax-m31-flash-4x-spark recipe; weights and
+#  image removed from all four nodes to make room. Site files in ~/src/.retired/minimax-m31-flash-site-20261203.tgz.)
 # (Spark Qwen lanes retired 2026-07-24 — were @official/qwen3.6-27b-fp8-mtp-vllm
 # and recipes/qwen3.6-35b-a3b-nvfp4-fast.yaml; the yaml stays in recipes/ for reference.
 #  Qwen3.8-Flash-Next came back 2026-09-03 as `make qwen38fn`, itself retired 2026-10-18, see below.)
@@ -72,7 +73,6 @@ GLM_TF4_START := $(if $(filter switch,$(CX7_FABRIC)),./start-tp4.sh,./start-tp4-
 
 .PHONY: help stop status logs list flush patch-sparkrun cache-flusher stop-cache-flusher \
         flush4 cache-flusher4 \
-        minimax-x4 minimax-x4-status logs-minimax-x4 stop-minimax-x4 \
         glm-fp4-sync glm-nvfp4-x4 glm-fp4local-x4 glm-nvfp4-x4-dry glm-fp4local-x4-dry glm-fp4-x4-status logs-glm-fp4-x4 stop-glm-fp4-x4 \
         glm-tf-tp4 glm-tf-tp4-dry glm-tf-tp4-status logs-glm-tf-tp4 stop-glm-tf-tp4 \
         glm-fp4-tf-tp4 glm-fp4-tf-tp4-config glm-fp4-tf-tp4-status logs-glm-fp4-tf-tp4 stop-glm-fp4-tf-tp4
@@ -189,32 +189,6 @@ logs-ds41f-tp4: ## Follow the spark-ds41f rank-0 container
 stop-ds41f-tp4: ## Stop the spark-ds41f lane (exact containers + memguards on all four; containers kept for inspection, image and weights stay)
 	-$(DS41F) cluster stop --apply
 
-# MiniMax-M3.1-Flash on FOUR nodes (added 2026-10-24): MiniMax's own QAT release (NVFP4 experts, MXFP8 dense, 252 GB,
-# weights 76faee1b in ~/models/MiniMax-M3.1-Flash on every node) on vLLM's MiniMax-M3.1 image (PR 63232 build, pulled by
-# digest, tagged vllm/vllm-openai:minimax-m31-flash-86f582da). Leo's public recipe leo-dcfa/minimax-m31-flash-4x-spark,
-# copied to ~/src/minimax-m31-flash-4x-spark on every node with a git-ignored site.env (ring0 addresses, the API on the
-# tailnet at :8000, its key in ~/.config/minimax-m31-flash/api.env). vLLM mp backend, TP4 over the switchless ring with
-# the same patched NCCL 2.30.7 and NCCL env as ds41x4; Marlin experts, Triton sparse attention, fp8 KV pinned at
-# 20 GiB a rank, 256K ctx, 8 at once, no DSpark. scripts/launch.sh preflights all four (weights, image, one NCCL build,
-# no GPU process, swappiness 0, free memory), starts its own cache flushers, then ranks 3..0, and stops every rank if a
-# node drops below 3 GiB free; boot ~6 min. Known issue: a STREAMED reply carries <mm:think>...</mm:think> inline in
-# content (vLLM's minimax_m3 parser finds the marker in the template's thinking instructions); non-streamed replies
-# come back split.
-M31F_DIR := $(HOME)/src/minimax-m31-flash-4x-spark
-
-minimax-x4: flush4 ## Launch MiniMax-M3.1-Flash on FOUR nodes (vLLM TP4, switchless ring, 256K ctx, served minimax-m3.1-flash, :8000 + key; boot ~6 min)
-	cd $(M31F_DIR) && bash scripts/launch.sh
-
-minimax-x4-status: ## Is the MiniMax 4-node lane up (all four ranks)?
-	@docker ps --filter name=m31f-tp4 --format "f31f: {{.Names}} {{.Status}} {{.Image}}"
-	@for w in $(WORKERS4); do ssh -o BatchMode=yes -o ConnectTimeout=5 $$w "docker ps --filter name=m31f-tp4 --format '$$w: {{.Names}} {{.Status}} {{.Image}}'"; done
-
-logs-minimax-x4: ## Tail the MiniMax 4-node rank-0 container
-	docker logs -f --tail 200 m31f-tp4
-
-stop-minimax-x4: ## Stop the MiniMax 4-node lane (all four ranks and the recipe's cache flushers; weights, image and cache stay)
-	-cd $(M31F_DIR) && bash scripts/stop.sh
-
 # GLM-5.3-Flash FP4 on FOUR nodes (added 2026-11-02, Leo: "create two recipes nvfp4 glm with redhat and with fp4"):
 # glm53-fp4-x4/ in this repo (README there), vLLM TP4 over the switchless ring with the MiniMax recipe's launcher,
 # nccl.env and patched NCCL 2.30.7. Two variants of one container (glm53fp4-tp4, :8000 on the tailnet + key in
@@ -324,12 +298,11 @@ stop-cache-flusher: ## Stop the page-cache flusher on every node (it also exits 
 	-[ -f $(HOME)/.cache_flusher.pid ] && kill $$(cat $(HOME)/.cache_flusher.pid) 2>/dev/null; true
 	-for w in $(WORKERS4); do ssh -o BatchMode=yes -o ConnectTimeout=10 $$w '[ -f ~/.cache_flusher.pid ] && kill $$(cat ~/.cache_flusher.pid) 2>/dev/null; true'; done
 
-stop: ## Stop all workloads on the cluster (sparkrun lanes + the TensorFold GLM (EXL3 and FP4), spark-ds41f DS4.1, MiniMax and GLM FP4 lanes, 2- and 4-node; not d23e's standalone lane)
+stop: ## Stop all workloads on the cluster (sparkrun lanes + the TensorFold GLM (EXL3 and FP4), spark-ds41f DS4.1 and GLM FP4 lanes, 2- and 4-node; not d23e's standalone lane)
 	$(SPARKRUN) stop --all --cluster $(CLUSTER)
 	-cd $(GLM_TF4_DIR) && ./stop.sh
 	-[ -f $(GLM_FP4TF_DIR)/site.env ] && $(MAKE) --no-print-directory stop-glm-fp4-tf-tp4
 	-[ -f $(DS41F_DIR)/config/nodes-ring4.local.json ] && $(MAKE) --no-print-directory stop-ds41f-tp4
-	-cd $(M31F_DIR) && [ -f site.env ] && bash scripts/stop.sh
 	-[ -f $(GLM_FP4_DIR)/site.env ] && bash $(GLM_FP4_DIR)/scripts/stop.sh
 	-$(MAKE) --no-print-directory stop-cache-flusher
 
