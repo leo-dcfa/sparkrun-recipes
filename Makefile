@@ -1,5 +1,5 @@
 # Makefile — convenience wrappers for the lanes Leo runs day-to-day on the GB10 homelab
-# (spark-f31f head; 2-node lanes on f31f + d306, 4-node lanes on the switchless CX7 ring).
+# (spark-f31f head; 4-node lanes on the four GB10s over the switchless CX7 ring; the CRS804 switch was retired 2026-11-30).
 #
 # make glm-tf-tp4                      # GLM-5.3-Flash on TensorFold on all four nodes (own recipe, ~/src/glm53-flash-tensorfold-4x-spark), :8888, 1M ctx
 # make glm-fp4-tf-tp4                  # GLM-5.3-Flash FP4-Local (NVIDIA) on native TensorFold on all four nodes (own recipe, ~/src/glm53-flash-fp4-tensorfold-4x-spark), :8888, 240K ctx
@@ -11,7 +11,8 @@
 # sparkrun registries — no local checkout needed.
 
 SPARKRUN ?= sparkrun
-CLUSTER  ?= leo-azl-2node
+# sparkrun cluster: all four nodes by their ring0 10.100.0.x addresses (name kept from the switch trial; leo-azl-2node removed 2026-11-30)
+CLUSTER  ?= leo-azl-switch
 
 # sparkrun lives in ~/.local/bin, which non-interactive shells (e.g.
 # `ssh spark-f31f make -C sparkrun-recipes glm-tf-tp4`) don't have on PATH — without
@@ -47,8 +48,8 @@ export PATH := $(HOME)/.local/bin:$(PATH)
 #  recipes/mods/qwen38fn/, docker/Dockerfile.qwen38fn-sm121-triton-varlen and tools/qwen-flash-tp2.sh went with them;
 #  all in git history. The clones' site files are in ~/src/.retired/unused-lanes-site-20261018.tgz.)
 
-# The worker node (node_1), addressed over the cluster link the way sparkrun does.
-WORKER ?= 10.100.200.1
+# The first worker (d306), by its ring0 address 10.100.0.1.
+WORKER ?= 10.100.0.1
 
 # 4-node lanes (2026-10-13): a switchless CX7 ring, f31f -> d306 -> atom -> d23e -> f31f:
 #   spark-f31f P1 <-> spark-d306 P0       10.100.200.0/24 (+ .201 on the second PCIe function) = the 2-node link
@@ -61,9 +62,13 @@ WORKER ?= 10.100.200.1
 # on each node. TP3 is gone: on a ring of four no three nodes are all cabled to each other. flush/cache-flusher take
 # WORKERS; the 4-node targets pass all three workers.
 WORKER2 ?= 10.100.0.3
-WORKER3 ?= 10.100.210.4
+WORKER3 ?= 10.100.0.4
 WORKERS ?= $(WORKER)
-WORKERS4 := $(WORKER) $(WORKER2) $(WORKER3)
+# The 4-node lanes reach every worker on ring0, routed the same way on the ring and on the CRS804 switch.
+WORKERS4 := 10.100.0.1 $(WORKER2) $(WORKER3)
+# Which CX7 fabric the nodes are set up for: /etc/cx7-fabric, written by ~/cx7-switch.sh (switch) or its --undo (ring).
+CX7_FABRIC := $(shell cat /etc/cx7-fabric 2>/dev/null || echo ring)
+GLM_TF4_START := $(if $(filter switch,$(CX7_FABRIC)),./start-tp4.sh,./start-tp4-switchless.sh)
 
 .PHONY: help stop status logs list flush patch-sparkrun cache-flusher stop-cache-flusher \
         flush4 cache-flusher4 \
@@ -104,10 +109,10 @@ cache-flusher4: ## cache-flusher on all four nodes
 GLM_TF4_DIR := $(HOME)/src/glm53-flash-tensorfold-4x-spark
 
 glm-tf-tp4: flush4 cache-flusher4 ## Launch GLM-5.3-Flash on TensorFold on FOUR nodes (own recipe, switchless ring, :8888, 1M ctx, served GLM-5.3-Flash-EXL3-TP4)
-	cd $(GLM_TF4_DIR) && ./start-tp4-switchless.sh
+	cd $(GLM_TF4_DIR) && $(GLM_TF4_START)
 
 glm-tf-tp4-dry: ## Print the ring found and every rank's docker command for the 4-node TensorFold lane (DRY_RUN=1; writes only NCCL graph files)
-	cd $(GLM_TF4_DIR) && DRY_RUN=1 ./start-tp4-switchless.sh
+	cd $(GLM_TF4_DIR) && DRY_RUN=1 $(GLM_TF4_START)
 
 glm-tf-tp4-status: ## Is the 4-node TensorFold lane serving (all four ranks)?
 	@docker ps --filter name=glm53-flash-tf --format "f31f: {{.Names}} {{.Status}} {{.Image}}"
@@ -135,12 +140,14 @@ stop-glm-tf-tp4: ## Stop the 4-node TensorFold lane (the recipe's stop.sh: all f
 # its Makefile); rank 0 on 0.0.0.0:8888 with NO auth behind jspark3-api-guard, served GLM-5.3-Flash-FP4-Local. Same port
 # as glm-tf-tp4 and ds41f-tp4: one at a time. Bench 2026-11-25: c1 131 / 92 / 65 tok/s, x4 177 / 228, prefill ~1.5k.
 GLM_FP4TF_DIR := $(HOME)/src/glm53-flash-fp4-tensorfold-4x-spark
+# On the switch, compose also reads the recipe's site.switch.env (git-ignored, on every node): the port-1 RoCE pair and graphs.
+GLM_FP4TF_FABRIC := $(if $(filter switch,$(CX7_FABRIC)),COMPOSE="docker compose --env-file site.env --env-file site.switch.env")
 
 glm-fp4-tf-tp4: flush4 ## Launch GLM-5.3-Flash FP4-Local on native TensorFold on FOUR nodes (own recipe, :8888, 240K ctx, served GLM-5.3-Flash-FP4-Local; boot ~2 min)
-	$(MAKE) -C $(GLM_FP4TF_DIR) up
+	$(MAKE) -C $(GLM_FP4TF_DIR) up $(GLM_FP4TF_FABRIC)
 
 glm-fp4-tf-tp4-config: ## Print rank 0's resolved compose file for the FP4 TensorFold lane (starts nothing)
-	$(MAKE) -C $(GLM_FP4TF_DIR) config
+	$(MAKE) -C $(GLM_FP4TF_DIR) config $(GLM_FP4TF_FABRIC)
 
 glm-fp4-tf-tp4-status: ## Is the FP4 TensorFold lane up (all four ranks)?
 	@docker ps --filter name=glm53-fp4-tf --format "f31f: {{.Names}} {{.Status}}"

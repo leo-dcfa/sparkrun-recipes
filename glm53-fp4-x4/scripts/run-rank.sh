@@ -32,6 +32,7 @@ cmd=(docker run -d --name glm53fp4-tp4
   -e VLLM_HOST_IP="${RING[$R]}" -e VLLM_NCCL_SO_PATH="$NCCL_IN_IMAGE"
   -e VLLM_WORKER_MULTIPROC_METHOD=fork -e VLLM_ENGINE_READY_TIMEOUT_S=5400
   --env-file "$HERE/nccl.env")
+[ "$(cat /etc/cx7-fabric 2>/dev/null)" = switch ] && cmd+=(--env-file "$HERE/nccl.switch.env")   # the CRS804 switch
 for e in $VARIANT_ENV; do cmd+=(-e "$e"); done
 [ -n "${DRAFT_DIR:-}" ] && cmd+=(-v "$DRAFT_DIR":/draft:ro)   # a variant's separate draft model
 [ "$R" = 0 ] && cmd+=(--env-file "$API_KEY_ENV")
