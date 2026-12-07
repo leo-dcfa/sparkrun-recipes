@@ -1,9 +1,7 @@
 # Makefile — convenience wrappers for the lanes Leo runs day-to-day on the GB10 homelab
 # (spark-f31f head; 4-node lanes on the four GB10s over the switchless CX7 ring; the CRS804 switch was retired 2026-11-30).
 #
-# make glm-tf-tp4                      # GLM-5.3-Flash on TensorFold on all four nodes (own recipe, ~/src/glm53-flash-tensorfold-4x-spark), :8888, 1M ctx
-# make glm-fp4-tf-tp4                  # GLM-5.3-Flash FP4-Local (NVIDIA) on native TensorFold on all four nodes (own recipe, ~/src/glm53-flash-fp4-tensorfold-4x-spark), :8888, 240K ctx
-# make glm-nvfp4-x4 / glm-fp4local-x4  # GLM-5.3-Flash FP4 on all four nodes (vLLM; RedHatAI NVFP4 / NVIDIA FP4-Local), :8000
+# make glm-fp4local-dflash2-x4         # GLM-5.3-Flash FP4-Local (NVIDIA) + DFlash2 on all four nodes (vLLM), :8000 + key; also glm-fp4local-x4 (MTP) / glm-nvfp4-x4 (RedHatAI, broken)
 # make stop                            # stop everything on the cluster
 #
 # Recipes are registry-qualified (@registry/name); resolved via the enabled
@@ -14,7 +12,7 @@ SPARKRUN ?= sparkrun
 CLUSTER  ?= leo-azl-ring
 
 # sparkrun lives in ~/.local/bin, which non-interactive shells (e.g.
-# `ssh spark-f31f make -C sparkrun-recipes glm-tf-tp4`) don't have on PATH — without
+# `ssh spark-f31f make -C sparkrun-recipes ds41f-tp4`) don't have on PATH — without
 # this, make dies with the unhelpful "make: sparkrun: No such file or directory".
 export PATH := $(HOME)/.local/bin:$(PATH)
 
@@ -69,13 +67,11 @@ WORKERS ?= $(WORKER)
 WORKERS4 := 10.100.0.1 $(WORKER2) $(WORKER3)
 # Which CX7 fabric the nodes are set up for: /etc/cx7-fabric, written by ~/cx7-switch.sh (switch) or its --undo (ring).
 CX7_FABRIC := $(shell cat /etc/cx7-fabric 2>/dev/null || echo ring)
-GLM_TF4_START := $(if $(filter switch,$(CX7_FABRIC)),./start-tp4.sh,./start-tp4-switchless.sh)
 
 .PHONY: help stop status logs list flush patch-sparkrun cache-flusher stop-cache-flusher \
         flush4 cache-flusher4 \
         glm-fp4-sync glm-nvfp4-x4 glm-fp4local-x4 glm-nvfp4-x4-dry glm-fp4local-x4-dry glm-fp4-x4-status logs-glm-fp4-x4 stop-glm-fp4-x4 \
-        glm-tf-tp4 glm-tf-tp4-dry glm-tf-tp4-status logs-glm-tf-tp4 stop-glm-tf-tp4 \
-        glm-fp4-tf-tp4 glm-fp4-tf-tp4-config glm-fp4-tf-tp4-status logs-glm-fp4-tf-tp4 stop-glm-fp4-tf-tp4
+        glm-fp4local-dflash2-x4 glm-fp4local-dflash2-x4-dry
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z0-9_-]+:.*?## ' $(MAKEFILE_LIST) | \
@@ -98,32 +94,11 @@ flush4: ## flush on all four nodes (the 4-node lanes' prerequisite)
 cache-flusher4: ## cache-flusher on all four nodes
 	@$(MAKE) --no-print-directory cache-flusher WORKERS="$(WORKERS4)"
 
-# GLM-5.3-Flash on TensorFold, FOUR nodes: Leo's own recipe since 2026-11-25, ~/src/glm53-flash-tensorfold-4x-spark (its own repo, leo-dcfa/glm53-flash-tensorfold-4x-spark; ORIGIN.md there:
-# adopted from the MiaAI-Lab kit's tp4 branch @ d220030, no upstream remote). It is kit v1.10 + ten TP2-4 patches (0098-0109:
-# the RoCE all-gather relayed round the ring, split-prefill exchanges round it, own-row DSA front, micro-batches, decode
-# side stream). start-tp4-switchless.sh = start.sh with TP=4 COMM=roce FABRIC_EXPECT=ring: it finds the ring from the
-# shared subnets and refuses workers out of ring order. scripts/local.sh: WORKER d306 (link C), WORKER2 the atom (across:
-# its ring0 10.100.0.3), WORKER3 d23e (link D), MASTER_ADDR/SOCKET_IFNAME on ring0, IMAGE glm53-flash-tensorfold:c4646171-<patches hash> (built locally by prepare.sh),
-# PULL=0 and SERVED_NAME GLM-5.3-Flash-EXL3-TP4. Container glm53-flash-tf on every rank, :8888. Defaults: 8 at once, KV
-# pool 32 GiB, DFlash2.
-GLM_TF4_DIR := $(HOME)/src/glm53-flash-tensorfold-4x-spark
-
-glm-tf-tp4: flush4 cache-flusher4 ## Launch GLM-5.3-Flash on TensorFold on FOUR nodes (own recipe, switchless ring, :8888, 1M ctx, served GLM-5.3-Flash-EXL3-TP4)
-	cd $(GLM_TF4_DIR) && $(GLM_TF4_START)
-
-glm-tf-tp4-dry: ## Print the ring found and every rank's docker command for the 4-node TensorFold lane (DRY_RUN=1; writes only NCCL graph files)
-	cd $(GLM_TF4_DIR) && DRY_RUN=1 $(GLM_TF4_START)
-
-glm-tf-tp4-status: ## Is the 4-node TensorFold lane serving (all four ranks)?
-	@docker ps --filter name=glm53-flash-tf --format "f31f: {{.Names}} {{.Status}} {{.Image}}"
-	@for w in $(WORKERS4); do ssh -o BatchMode=yes -o ConnectTimeout=5 $$w "docker ps --filter name=glm53-flash-tf --format '$$w: {{.Names}} {{.Status}} {{.Image}}'"; done
-
-logs-glm-tf-tp4: ## Tail the 4-node TensorFold rank-0 container
-	docker logs -f --tail 200 glm53-flash-tf
-
-stop-glm-tf-tp4: ## Stop the 4-node TensorFold lane (the recipe's stop.sh: all four ranks)
-	-cd $(GLM_TF4_DIR) && ./stop.sh
-	-[ -f $(GLM_FP4TF_DIR)/site.env ] && $(MAKE) --no-print-directory stop-glm-fp4-tf-tp4
+# (Retired 2026-12-07 at Leo's request ("remove it", TensorFold): both TensorFold GLM-5.3-Flash lanes, `make glm-tf-tp4`
+#  (Mia's EXL3 4bpw on TensorFold v0.6.0 + 107 patches) and `make glm-fp4-tf-tp4` (NVIDIA FP4-Local on native TensorFold
+#  1.3.4). Gone: the recipe clones ~/src/glm53-flash-tensorfold-4x-spark and ~/src/glm53-flash-fp4-tensorfold-4x-spark, their
+#  GitHub repos, the images, the EXL3 checkpoint and the TensorFold caches on all four nodes. GLM-5.3-Flash is now
+#  `make glm-fp4local-dflash2-x4` (vLLM) below. Targets are in git history.)
 
 # (Retired 2026-11-25 at Leo's request ("I want to have my own recipes only now"): the MiaAI SGLang DS4.1 lane `make ds41x4`
 #  (+ -pack/-doctor/-status, logs-, stop-; ~/src/ds41-sglang-miaai, images dsv41-4x-spark:*, the dsv41-local-weights-1017
@@ -133,39 +108,13 @@ stop-glm-tf-tp4: ## Stop the 4-node TensorFold lane (the recipe's stop.sh: all f
 #  The same day the MiaAI DS4.1 TensorFold lane `make ds41-tf-tp4` went too (clone, image, rank files, ~/dsv41-engram-1017,
 #  the dsv41-hf volumes; site file in ~/src/.retired/ds41-1017-tensorfold-site-20261125.tgz). DS4.1 is `make ds41f-tp4`.)
 
-# GLM-5.3-Flash FP4-Local on TensorFold's NATIVE engine (1.3.4, static binary), FOUR nodes (added 2026-11-25): Leo's own
-# recipe ~/src/glm53-flash-fp4-tensorfold-4x-spark (leo-dcfa/glm53-flash-fp4-tensorfold-4x-spark). NVIDIA's own checkpoint
-# nvidia/GLM-5.3-Flash-FP4-Local @ 76348ddb in ~/models on all four, DFlash2 drafts, 245,760 ctx, 8 at once, gather prefill
-# over the ring, reusing the EXL3 recipe's per-rank NCCL graph files. Run through the recipe's Compose way (compose.yaml +
-# its Makefile); rank 0 on 0.0.0.0:8888 with NO auth behind jspark3-api-guard, served GLM-5.3-Flash-FP4-Local. Same port
-# as glm-tf-tp4 and ds41f-tp4: one at a time. Bench 2026-11-25: c1 131 / 92 / 65 tok/s, x4 177 / 228, prefill ~1.5k.
-GLM_FP4TF_DIR := $(HOME)/src/glm53-flash-fp4-tensorfold-4x-spark
-# On the switch, compose also reads the recipe's site.switch.env (git-ignored, on every node): the port-1 RoCE pair and graphs.
-GLM_FP4TF_FABRIC := $(if $(filter switch,$(CX7_FABRIC)),COMPOSE="docker compose --env-file site.env --env-file site.switch.env")
-
-glm-fp4-tf-tp4: flush4 ## Launch GLM-5.3-Flash FP4-Local on native TensorFold on FOUR nodes (own recipe, :8888, 240K ctx, served GLM-5.3-Flash-FP4-Local; boot ~2 min)
-	$(MAKE) -C $(GLM_FP4TF_DIR) up $(GLM_FP4TF_FABRIC)
-
-glm-fp4-tf-tp4-config: ## Print rank 0's resolved compose file for the FP4 TensorFold lane (starts nothing)
-	$(MAKE) -C $(GLM_FP4TF_DIR) config $(GLM_FP4TF_FABRIC)
-
-glm-fp4-tf-tp4-status: ## Is the FP4 TensorFold lane up (all four ranks)?
-	@docker ps --filter name=glm53-fp4-tf --format "f31f: {{.Names}} {{.Status}}"
-	@for w in $(WORKERS4); do ssh -o BatchMode=yes -o ConnectTimeout=5 $$w "docker ps --filter name=glm53-fp4-tf --format '$$w: {{.Names}} {{.Status}}'"; done
-
-logs-glm-fp4-tf-tp4: ## Tail the FP4 TensorFold rank-0 container
-	docker logs -f --tail 200 glm53-fp4-tf
-
-stop-glm-fp4-tf-tp4: ## Stop the FP4 TensorFold lane (all four ranks)
-	-$(MAKE) -C $(GLM_FP4TF_DIR) down
-
 # DeepSeek-V4.1-Flash-1017 on vLLM, FOUR nodes, via christopherowen/spark-ds41f release 1120 (tag spark-ds41f-1120 = d3d40d94,
 # reviewed 2026-11-21, re-checked 2026-11-22) + Leo's site branch leo-1120 on top: no passwordless sudo (memguard as a systemd
 # --user unit, linger on; drop_caches + compact_memory through two narrow sudoers rules), Gloo/TP/NCCL on ring0, no GLP, the stock
 # 6.17 4K kernel at 1M ctx / 16 seqs / KV 10.5 GiB. ~/src/spark-ds41f on all four; origin = a local bare mirror ~/git/spark-ds41f.git
 # on each node (f31f's remote `upstream` = GitHub; push leo-1120 to the workers' mirrors, then `cluster sync --apply`). Image
 # spark-ds41f:1120 built here (bin/spark build image --apply) and copied by `cluster sync`. Serves 0.0.0.0:8888 with NO auth,
-# served name deepseek-v4.1-flash: jspark3-api-guard (nft) is the access control; same port as glm-tf-tp4 (one at a time).
+# served name deepseek-v4.1-flash: jspark3-api-guard (nft) is the access control.
 # Bench 2026-11-22: c1 structured 203 / code 148 / prose 112 tok/s, prefill ~8.7k tok/s (ds41-tf-tp4: 162 / 102 / 89, ~2.9k).
 DS41F_DIR := $(HOME)/src/spark-ds41f
 DS41F := cd $(DS41F_DIR) && env -u GITHUB_TOKEN -u GH_TOKEN -u HF_TOKEN bin/spark --cluster-config config/cluster.json
@@ -205,12 +154,18 @@ glm-nvfp4-x4: flush4 glm-fp4-sync ## Launch GLM-5.3-Flash NVFP4 (RedHatAI) on FO
 
 glm-fp4local-x4: flush4 glm-fp4-sync ## Launch GLM-5.3-Flash FP4-Local (NVIDIA, QAD) on FOUR nodes (eugr b12x vLLM TP4, served glm-5.3-flash-fp4-local, :8000 + key)
 	bash $(GLM_FP4_DIR)/scripts/launch.sh nvidia
+glm-fp4local-dflash2-x4: flush4 glm-fp4-sync ## Launch GLM-5.3-Flash FP4-Local (NVIDIA) with DFlash2 drafts on FOUR nodes: the GLM lane wired in LiteLLM since 2026-12-07 (eugr b12x vLLM TP4, served glm-5.3-flash-fp4-local, :8000 + key; boot ~17 min)
+	bash $(GLM_FP4_DIR)/scripts/launch.sh nvidia-dflash2
+
 
 glm-nvfp4-x4-dry: ## Preflight + print every rank's docker command for the RedHat variant (starts nothing)
 	DRY_RUN=1 bash $(GLM_FP4_DIR)/scripts/launch.sh redhat
 
 glm-fp4local-x4-dry: ## Preflight + print every rank's docker command for the NVIDIA variant (starts nothing)
 	DRY_RUN=1 bash $(GLM_FP4_DIR)/scripts/launch.sh nvidia
+glm-fp4local-dflash2-x4-dry: ## Preflight + print every rank's docker command for the NVIDIA + DFlash2 variant (starts nothing)
+	DRY_RUN=1 bash $(GLM_FP4_DIR)/scripts/launch.sh nvidia-dflash2
+
 
 glm-fp4-x4-status: ## Is a GLM FP4 4-node lane up (all four ranks)?
 	@docker ps --filter name=glm53fp4-tp4 --format "f31f: {{.Names}} {{.Status}} {{.Image}}"
@@ -298,10 +253,8 @@ stop-cache-flusher: ## Stop the page-cache flusher on every node (it also exits 
 	-[ -f $(HOME)/.cache_flusher.pid ] && kill $$(cat $(HOME)/.cache_flusher.pid) 2>/dev/null; true
 	-for w in $(WORKERS4); do ssh -o BatchMode=yes -o ConnectTimeout=10 $$w '[ -f ~/.cache_flusher.pid ] && kill $$(cat ~/.cache_flusher.pid) 2>/dev/null; true'; done
 
-stop: ## Stop all workloads on the cluster (sparkrun lanes + the TensorFold GLM (EXL3 and FP4), spark-ds41f DS4.1 and GLM FP4 lanes, 2- and 4-node; not d23e's standalone lane)
+stop: ## Stop all workloads on the cluster (sparkrun lanes + the spark-ds41f DS4.1 and GLM FP4 (vLLM) lanes, 2- and 4-node; not d23e's standalone lane)
 	$(SPARKRUN) stop --all --cluster $(CLUSTER)
-	-cd $(GLM_TF4_DIR) && ./stop.sh
-	-[ -f $(GLM_FP4TF_DIR)/site.env ] && $(MAKE) --no-print-directory stop-glm-fp4-tf-tp4
 	-[ -f $(DS41F_DIR)/config/nodes-ring4.local.json ] && $(MAKE) --no-print-directory stop-ds41f-tp4
 	-[ -f $(GLM_FP4_DIR)/site.env ] && bash $(GLM_FP4_DIR)/scripts/stop.sh
 	-$(MAKE) --no-print-directory stop-cache-flusher
