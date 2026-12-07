@@ -10,8 +10,8 @@
 # sparkrun registries — no local checkout needed.
 
 SPARKRUN ?= sparkrun
-# sparkrun cluster: all four nodes by their ring0 10.100.0.x addresses (name kept from the switch trial; leo-azl-2node removed 2026-11-30)
-CLUSTER  ?= leo-azl-switch
+# sparkrun cluster: all four nodes by their ring0 10.100.0.x addresses (renamed from leo-azl-switch 2026-12-07; no switch since 2026-11-30)
+CLUSTER  ?= leo-azl-ring
 
 # sparkrun lives in ~/.local/bin, which non-interactive shells (e.g.
 # `ssh spark-f31f make -C sparkrun-recipes glm-tf-tp4`) don't have on PATH — without
