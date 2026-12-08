@@ -20,6 +20,24 @@ address and the key file.
 Text only (`--language-model-only`), MTP with 5 draft tokens (both model cards), FP8 KV pinned at 24 GiB a rank,
 256K context, 8 sequences. One knob per boot: `MOE_BACKEND`, `SPEC_CONFIG` (`off`), `CTX`, `SEQS`, `KV_GIB`, `EXTRA_ARGS`.
 
+## What the engine can reach
+
+Every rank runs locked down (`scripts/run-rank.sh`, since 2026-12-08):
+
+- **Its own user.** `ENGINE_UID` (default 2000), a number with no account behind it on the host; no capabilities
+  (`--cap-drop ALL`) and no way to gain any (`no-new-privileges`). Docker's default seccomp filter stays on.
+- **Three places to write.** The image is read-only. Writable: the `glm53fp4-cache-*` volume at `~/.cache`, a 256 MB
+  home and a 2 GiB `/tmp` (both memory disks, gone at stop). The weights, the drafter and the NCCL build are mounted
+  read-only. `--pids-limit 8192` caps how many processes it can start.
+- **The cache volume belongs to that user.** `run-rank.sh` checks it every start and puts it right once with a
+  throwaway container that has no network and sees only that volume.
+- **The network is the host's**, which RDMA needs, so the container alone does not stop it connecting out. That takes
+  a host firewall rule keyed on `ENGINE_UID` (new connections only to the ring and loopback); it needs root and is
+  not part of this recipe.
+
+Measured after the change (`nvidia-dflash2`, 2026-12-08): boot 15 min, sbench structured 128.8 / code 90.5 /
+prose 52.3 tok/s, the same as before it.
+
 ## Status 2026-11-02
 
 **DFlash2 instead of MTP (`nvidia-dflash2`, log ~/bench/glm53fp4-dflash2-benchrun.out):** +53% structured, +26% code,

@@ -20,14 +20,25 @@ NCCL_IN_IMAGE=/usr/local/lib/python3.12/dist-packages/nvidia/nccl/lib/libnccl.so
 MTP='{"method": "mtp", "num_speculative_tokens": 5}'
 SPEC_CONFIG="${SPEC_CONFIG:-${SPEC_DEFAULT:-$MTP}}"   # a variant may set its own default
 KV_BYTES=$(( ${KV_GIB:-24} * 1024 * 1024 * 1024 ))
+# The engine is locked down: its own user (ENGINE_UID, no account behind it on the host), no capabilities, no way to
+# gain any, a read-only image. It can write to three places: its cache volume, a small home and /tmp (both memory
+# disks, gone at stop). It keeps the host's network, which RDMA needs; a host firewall rule keyed on ENGINE_UID is
+# what limits where it may connect. Pinning memory for RDMA needs no IPC_LOCK: the memlock limit is lifted instead.
+ENGINE_UID="${ENGINE_UID:-2000}"
+CACHE_VOL="glm53fp4-cache-${CACHE_VARIANT:-$V}"
 
 cmd=(docker run -d --name glm53fp4-tp4
   --gpus all --network host --shm-size 16g
-  --device /dev/infiniband --cap-add IPC_LOCK --ulimit memlock=-1
+  --user "$ENGINE_UID:$ENGINE_UID" --cap-drop ALL --security-opt no-new-privileges
+  --read-only --pids-limit 8192
+  --tmpfs /tmp:exec,size=2g,mode=1777
+  --tmpfs "/home/engine:exec,size=256m,mode=700,uid=$ENGINE_UID,gid=$ENGINE_UID"
+  --device /dev/infiniband --ulimit memlock=-1
   -v "$MODEL_DIR":/model:ro
   -v "$NCCL_LIB":"$NCCL_IN_IMAGE":ro
-  -v "glm53fp4-cache-${CACHE_VARIANT:-$V}":/root/.cache
-  -e TRITON_CACHE_DIR=/root/.cache/triton
+  -v "$CACHE_VOL":/home/engine/.cache
+  -e HOME=/home/engine -e USER=engine -e LOGNAME=engine
+  -e TRITON_CACHE_DIR=/home/engine/.cache/triton
   -e HF_HUB_OFFLINE=1 -e TRANSFORMERS_OFFLINE=1 -e VLLM_NO_USAGE_STATS=1 -e DO_NOT_TRACK=1
   -e VLLM_HOST_IP="${RING[$R]}" -e VLLM_NCCL_SO_PATH="$NCCL_IN_IMAGE"
   -e VLLM_WORKER_MULTIPROC_METHOD=fork -e VLLM_ENGINE_READY_TIMEOUT_S=5400
@@ -54,4 +65,12 @@ if [ "$R" = 0 ]; then cmd+=(--host "$API_HOST" --port "$API_PORT"); else cmd+=(-
 [ -n "${EXTRA_ARGS:-}" ] && cmd+=($EXTRA_ARGS)
 
 if [ -n "${DRY_RUN:-}" ]; then printf '%q ' "${cmd[@]}"; echo; exit 0; fi
+
+# The cache volume must belong to the engine's user. Checked every start; put right once by a throwaway container
+# that has no network, sees only this volume and holds only the capabilities chown needs.
+owner=$(docker run --rm --network none --entrypoint stat -v "$CACHE_VOL":/c "$IMAGE" -c %u /c)
+if [ "$owner" != "$ENGINE_UID" ]; then
+  docker run --rm --network none --user 0:0 --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER \
+    --entrypoint chown -v "$CACHE_VOL":/c "$IMAGE" -R "$ENGINE_UID:$ENGINE_UID" /c
+fi
 "${cmd[@]}"
