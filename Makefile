@@ -73,7 +73,8 @@ CX7_FABRIC := $(shell cat /etc/cx7-fabric 2>/dev/null || echo ring)
 .PHONY: help stop status logs list flush patch-sparkrun cache-flusher stop-cache-flusher \
         flush4 cache-flusher4 \
         glm-fp4-sync glm-nvfp4-x4 glm-fp4local-x4 glm-nvfp4-x4-dry glm-fp4local-x4-dry glm-fp4-x4-status logs-glm-fp4-x4 stop-glm-fp4-x4 \
-        glm-fp4local-dflash2-x4 glm-fp4local-dflash2-x4-dry
+        glm-fp4local-dflash2-x4 glm-fp4local-dflash2-x4-dry \
+        ergo-tp4 ergo-tp4-status logs-ergo-tp4 stop-ergo-tp4
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z0-9_-]+:.*?## ' $(MAKEFILE_LIST) | \
@@ -139,6 +140,36 @@ logs-ds41f-tp4: ## Follow the spark-ds41f rank-0 container
 
 stop-ds41f-tp4: ## Stop the spark-ds41f lane (exact containers + memguards on all four; containers kept for inspection, image and weights stay)
 	-$(DS41F) cluster stop --apply
+
+# Amazon Ergo 1.1T on FOUR nodes (added 2026-12-10): Leo's fork leo-dcfa/spark-ergo (vLLM + EXL3, branch leo-hardened),
+# serving MiaAI's 2.5 bpw EXL3 quant sharded for TP4, one locked-down container per rank (spark-ergo-r0..r3: uid 2000, no
+# capabilities, read-only image, offline). Each node holds its own rank's shard, the drafter and a generated launch script
+# under ~/spark-ergo (head: launch/r0.sh, workers: launch-rN.sh; made from `spark-ergo render` by ~/spark-ergo/mk_launch.py).
+# API on the head's tailnet address :8000 with a key (~/spark-ergo/api.env, mode 600, never in this repo). Served name
+# amazon-ergo-tp4-ring-exl3-250, 512K ctx, thinking on or off only. Ready ~3 min after launch.
+ERGO_DIR := $(HOME)/spark-ergo
+ERGO_SERVED := amazon-ergo-tp4-ring-exl3-250
+
+ergo-tp4: ## Launch Amazon Ergo 1.1T (EXL3 2.5 bpw) on spark-ergo (vLLM) on FOUR nodes (switchless ring, 512K ctx, :8000 on the tailnet + key, served amazon-ergo-tp4-ring-exl3-250; ready ~3 min)
+	@[ -s $(ERGO_DIR)/api.env ] || { echo "$(ERGO_DIR)/api.env is missing: the API would have no key"; exit 1; }
+	@other=$$(docker ps --format '{{.Names}}'); [ -z "$$other" ] || { echo "another lane runs on the head ($$other): make stop first"; exit 1; }
+	@for w in $(WORKERS4); do other=$$(ssh -o BatchMode=yes -o ConnectTimeout=10 $$w "docker ps --format '{{.Names}}'") || { echo "$$w is unreachable"; exit 1; }; [ -z "$$other" ] || { echo "another lane runs on $$w ($$other): make stop first"; exit 1; }; done
+	@$(MAKE) --no-print-directory flush4
+	-@docker rm -f spark-ergo-r0 >/dev/null 2>&1
+	bash $(ERGO_DIR)/launch/r0.sh
+	@i=1; for w in $(WORKERS4); do ssh -o BatchMode=yes -o ConnectTimeout=10 $$w "docker rm -f spark-ergo-r$$i >/dev/null 2>&1; bash ~/spark-ergo/launch-r$$i.sh" || exit 1; i=$$((i+1)); done
+	@echo "Ergo launched on all four ranks; the API answers about 3 min from now (make ergo-tp4-status)."
+
+ergo-tp4-status: ## Is the Ergo lane serving (each rank's container, last log lines and memory + the head's API)?
+	@bash $(ERGO_DIR)/ergo-status.sh 3
+	@. $(ERGO_DIR)/api.env; ip=$$(tailscale ip -4 2>/dev/null | head -1); curl -s -m 5 -H "Authorization: Bearer $$VLLM_API_KEY" http://$$ip:8000/v1/models | grep -q $(ERGO_SERVED) && echo "API: serving on :8000" || echo "API: not answering on :8000"
+
+logs-ergo-tp4: ## Follow the Ergo rank-0 container
+	docker logs -f --tail 200 spark-ergo-r0
+
+stop-ergo-tp4: ## Stop the Ergo lane (removes the four rank containers; image, shards and cache stay)
+	-@docker rm -f spark-ergo-r0 2>/dev/null
+	-@i=1; for w in $(WORKERS4); do ssh -o BatchMode=yes -o ConnectTimeout=10 $$w "docker rm -f spark-ergo-r$$i 2>/dev/null"; i=$$((i+1)); done; true
 
 # GLM-5.3-Flash FP4 on FOUR nodes (added 2026-11-02, Leo: "create two recipes nvfp4 glm with redhat and with fp4"):
 # glm53-fp4-x4/ in this repo (README there), vLLM TP4 over the switchless ring with the MiniMax recipe's launcher,
@@ -255,10 +286,11 @@ stop-cache-flusher: ## Stop the page-cache flusher on every node (it also exits 
 	-[ -f $(HOME)/.cache_flusher.pid ] && kill $$(cat $(HOME)/.cache_flusher.pid) 2>/dev/null; true
 	-for w in $(WORKERS4); do ssh -o BatchMode=yes -o ConnectTimeout=10 $$w '[ -f ~/.cache_flusher.pid ] && kill $$(cat ~/.cache_flusher.pid) 2>/dev/null; true'; done
 
-stop: ## Stop all workloads on the cluster (sparkrun lanes + the spark-ds41f DS4.1 and GLM FP4 (vLLM) lanes, 2- and 4-node; not d23e's standalone lane)
+stop: ## Stop all workloads on the cluster (sparkrun lanes + the spark-ds41f DS4.1, GLM FP4 (vLLM) and Ergo lanes, 2- and 4-node; not d23e's standalone lane)
 	$(SPARKRUN) stop --all --cluster $(CLUSTER)
 	-[ -f $(DS41F_DIR)/config/nodes-ring4.local.json ] && $(MAKE) --no-print-directory stop-ds41f-tp4
 	-[ -f $(GLM_FP4_DIR)/site.env ] && bash $(GLM_FP4_DIR)/scripts/stop.sh
+	-$(MAKE) --no-print-directory stop-ergo-tp4
 	-$(MAKE) --no-print-directory stop-cache-flusher
 
 status: ## Show running sparkrun containers (+ the kit containers on the head, the worker and the two ring nodes)
