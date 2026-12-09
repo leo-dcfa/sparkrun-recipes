@@ -4,8 +4,8 @@
 # make glm-fp4local-dflash2-x4         # GLM-5.3-Flash FP4-Local (NVIDIA) + DFlash2 on all four nodes (vLLM), :8000 + key; also glm-fp4local-x4 (MTP) / glm-nvfp4-x4 (RedHatAI, broken)
 # make stop                            # stop everything on the cluster
 #
-# Recipes are registry-qualified (@registry/name); resolved via the enabled
-# sparkrun registries — no local checkout needed.
+# No sparkrun recipe is launched from here any more: recipes/, docker/ and the local registry manifest were removed
+# 2026-12-09 (unused, and every one passed --trust-remote-code). sparkrun is still called by stop / status / logs / list.
 
 SPARKRUN ?= sparkrun
 # sparkrun cluster: all four nodes by their ring0 10.100.0.x addresses (renamed from leo-azl-switch 2026-12-07; no switch since 2026-11-30)
@@ -16,7 +16,7 @@ CLUSTER  ?= leo-azl-ring
 # this, make dies with the unhelpful "make: sparkrun: No such file or directory".
 export PATH := $(HOME)/.local/bin:$(PATH)
 
-# Registry-qualified recipe identifiers.
+# Retired lanes, for the record (targets and recipes are in git history):
 # (DeepSeek-V4-Flash retired 2026-10-17 at Leo's request ("remove ds4 flash please"): `make deepseek`
 #  (Vision-Exp + DSpark MTP on MiaAI-Lab's kit, ~/src/miaai-ds4-dspark), its rollback `make deepseek-sparkrun`
 #  (tonyd2wild's recipe), `deepseek-dry`, `stop-deepseek` and the `make stop` hook, with the recipes, mods and
@@ -27,14 +27,16 @@ export PATH := $(HOME)/.local/bin:$(PATH)
 # (MiniMax-M3.1-Flash x4 retired 2026-12-03: was `make minimax-x4`, the leo-dcfa/minimax-m31-flash-4x-spark recipe; weights and
 #  image removed from all four nodes to make room. Site files in ~/src/.retired/minimax-m31-flash-site-20261203.tgz.)
 # (Spark Qwen lanes retired 2026-07-24 — were @official/qwen3.6-27b-fp8-mtp-vllm
-# and recipes/qwen3.6-35b-a3b-nvfp4-fast.yaml; the yaml stays in recipes/ for reference.
+# and recipes/qwen3.6-35b-a3b-nvfp4-fast.yaml (yaml removed 2026-12-09).
 #  Qwen3.8-Flash-Next came back 2026-09-03 as `make qwen38fn`, itself retired 2026-10-18, see below.)
 # (Hy3-295B, MiMo-V2.5 Omni, Inkling-Small (+ the inkling-eugr spark-vllm-docker
 #  fallback) and Step-3.7-Flash retired 2026-09-04 — Leo stopped using them.
 #  Were recipes/hy3-295b-nvfp4.yaml, recipes/mimo-v2.5-omni.yaml,
 #  recipes/inkling-small-nvfp4.yaml (+ ~/spark-vllm-docker) and
-#  recipes/step-3.7-flash-nvfp4.yaml; the yamls stay in recipes/ for reference,
+#  recipes/step-3.7-flash-nvfp4.yaml; the yamls were removed 2026-12-09,
 #  the targets are in git history. LiteLLM entries removed the same day.)
+# (2026-12-09: the rest of recipes/ went too: mimo-v2.5-dflash, laguna-s-2.1-dflash, laguna-s-2.1-fp8-dflash and
+#  ornith-1.0-397b never had targets here; docker/ held only the Hy3 and Step-3.7 image builds.)
 
 # (Retired 2026-10-18 at Leo's request, unused since late September / early October: MiMo-V2.6-Flash-RL (`make mimo`,
 #  MiaAI-Lab's SGLang TP2/EP2 kit, and its vLLM rollback `make mimo-vllm`, tonyd2wild's kit); Qwen3.8-Flash-Next NVFP4 on
@@ -279,5 +281,5 @@ logs: ## Tail the running workload's logs (or a specific one: make logs TARGET=<
 	echo "sparkrun logs $$target"; \
 	$(SPARKRUN) logs $$target
 
-list: ## List available recipes
+list: ## List the recipes of the sparkrun registries enabled on this node (none of them local)
 	$(SPARKRUN) list
