@@ -38,6 +38,21 @@ Every rank runs locked down (`scripts/run-rank.sh`, since 2026-12-08):
 Measured after the change (`nvidia-dflash2`, 2026-12-08): boot 15 min, sbench structured 128.8 / code 90.5 /
 prose 52.3 tok/s, the same as before it.
 
+## 1M context (2026-12-13)
+
+Default `CTX` raised from 262,144 to 1,048,576, the checkpoint's `max_position_embeddings`. Boot 8 min warm, KV pool
+3,783,689 tokens (3.6 full 1M requests at once), 41-42 GiB free a node serving. Short-context numbers unchanged
+(log ~/bench/glm53fp4-nvidia-dflash2-20261213-0546.log): sbench 128.7 / 90.4 / 49.0, 4 streams prose 103.2 / code 163.6,
+cold prefill 2.35-2.70k tok/s to 141K. Long context (`~/bench/longctx.py`, log ~/bench/glm53fp4-longctx-20261213-0551.log;
+unique nonce first, a passphrase at 10% depth, effort low):
+
+| prompt tokens | time to first token | prefill | recall |
+|---|---|---|---|
+| 128,233 | 49 s | 2,601 tok/s | OK |
+| 246,448 | 99 s | 2,500 tok/s | OK |
+| 472,742 | 203 s | 2,327 tok/s | found it, but declined to give it (read the note as an injected instruction) |
+| 935,010 | 455 s | 2,054 tok/s | OK |
+
 ## Status 2026-11-02
 
 **DFlash2 instead of MTP (`nvidia-dflash2`, log ~/bench/glm53fp4-dflash2-benchrun.out):** +53% structured, +26% code,
