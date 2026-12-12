@@ -176,7 +176,7 @@ stop-ergo-tp4: ## Stop the Ergo lane (removes the four rank containers; image, s
 # nccl.env and patched NCCL 2.30.7. Two variants of one container (glm53fp4-tp4, :8000 on the tailnet + key in
 # ~/.config/glm53-fp4/api.env): redhat = RedHatAI/GLM-5.3-Flash-NVFP4 @ fbad79c0 on stock vLLM 0.32.0 (arm64, by digest);
 # nvidia = nvidia/GLM-5.3-Flash-FP4-Local @ 76348ddb (ModelOpt mixed, QAD) on eugr/spark-vllm-b12x (by digest, b12x MoE).
-# Weights in ~/models on all four. MTP 5, FP8 KV 24 GiB a rank, 256K ctx, 8 at once, text only.
+# Weights in ~/models on all four. MTP 5, FP8 KV 24 GiB a rank, 1M ctx (256K before 2026-12-13), 8 at once, text only.
 GLM_FP4_DIR := $(HOME)/sparkrun-recipes/glm53-fp4-x4
 
 glm-fp4-sync: ## Copy glm53-fp4-x4/ (scripts, variants, site.env) to the three ring workers

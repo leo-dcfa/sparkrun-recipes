@@ -3,7 +3,7 @@
 # launch.sh calls it on every node; this file is the lane's command in one place.
 #   bash run-rank.sh <variant> <R>        variant = redhat | nvidia; DRY_RUN=1 prints the docker command
 # Knobs, one change per boot: MOE_BACKEND (default: the variant's), SPEC_CONFIG (speculative-config JSON,
-# default MTP with 5 draft tokens as both model cards; off = none), CTX (default 262144), SEQS (default 8),
+# default MTP with 5 draft tokens as both model cards; off = none), CTX (default 1048576, the checkpoint's max_position_embeddings), SEQS (default 8),
 # KV_GIB (KV pool per rank, default 24), KV_DTYPE (default fp8; auto = the model dtype), EXTRA_ARGS (plain flags such as --enforce-eager).
 # Text only (--language-model-only): the vision tower is not loaded.
 # Copied from the minimax-m31-flash-4x-spark recipe (same ring, NCCL build and nccl.env).
@@ -54,7 +54,7 @@ cmd+=(--entrypoint vllm "$IMAGE" serve /model --served-model-name "$SERVED"
   --nnodes 4 --node-rank "$R" --master-addr "${RING[0]}" --master-port 29521
   $QUANT_ARGS
   --kv-cache-dtype "${KV_DTYPE:-fp8}" --gpu-memory-utilization 0.80 --kv-cache-memory-bytes "$KV_BYTES"
-  --max-model-len "${CTX:-262144}" --max-num-seqs "${SEQS:-8}" --max-num-batched-tokens 8192
+  --max-model-len "${CTX:-1048576}" --max-num-seqs "${SEQS:-8}" --max-num-batched-tokens 8192
   --moe-backend "${MOE_BACKEND:-$MOE_BACKEND_DEFAULT}"
   --enable-prefix-caching --language-model-only
   --reasoning-parser glm45 --tool-call-parser glm47 --enable-auto-tool-choice

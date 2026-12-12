@@ -18,7 +18,7 @@ address and the key file.
     bash bench-run.sh <variant>                # smoke + sbench + 4 streams + cold prefill -> ~/bench/
 
 Text only (`--language-model-only`), MTP with 5 draft tokens (both model cards), FP8 KV pinned at 24 GiB a rank,
-256K context, 8 sequences. One knob per boot: `MOE_BACKEND`, `SPEC_CONFIG` (`off`), `CTX`, `SEQS`, `KV_GIB`, `EXTRA_ARGS`.
+1M context (the checkpoint's max, since 2026-12-13; 256K before), 8 sequences. One knob per boot: `MOE_BACKEND`, `SPEC_CONFIG` (`off`), `CTX`, `SEQS`, `KV_GIB`, `EXTRA_ARGS`.
 
 ## What the engine can reach
 
