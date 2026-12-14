@@ -111,18 +111,20 @@ cache-flusher4: ## cache-flusher on all four nodes
 #  The same day the MiaAI DS4.1 TensorFold lane `make ds41-tf-tp4` went too (clone, image, rank files, ~/dsv41-engram-1017,
 #  the dsv41-hf volumes; site file in ~/src/.retired/ds41-1017-tensorfold-site-20261125.tgz). DS4.1 is `make ds41f-tp4`.)
 
-# DeepSeek-V4.1-Flash-1017 on vLLM, FOUR nodes, via christopherowen/spark-ds41f release 1120 (tag spark-ds41f-1120 = d3d40d94,
-# reviewed 2026-11-21, re-checked 2026-11-22) + Leo's site branch leo-1120 on top: no passwordless sudo (memguard as a systemd
-# --user unit, linger on; drop_caches + compact_memory through two narrow sudoers rules), Gloo/TP/NCCL on ring0, no GLP, the stock
-# 6.17 4K kernel at 1M ctx / 16 seqs / KV 10.5 GiB. ~/src/spark-ds41f on all four; origin = a local bare mirror ~/git/spark-ds41f.git
-# on each node (f31f's remote `upstream` = GitHub; push leo-1120 to the workers' mirrors, then `cluster sync --apply`). Image
-# spark-ds41f:1120 built here (bin/spark build image --apply) and copied by `cluster sync`. Serves 0.0.0.0:8888 with NO auth,
-# served name deepseek-v4.1-flash: jspark3-api-guard (nft) is the access control.
-# Bench 2026-11-22: c1 structured 203 / code 148 / prose 112 tok/s, prefill ~8.7k tok/s (ds41-tf-tp4: 162 / 102 / 89, ~2.9k).
+# DeepSeek-V4.1-Flash-1214 (rev 8108c1f4, since 2026-12-15; 1017 before, deleted) on vLLM, FOUR nodes, via
+# christopherowen/spark-ds41f release 1209 (since 2026-12-10; 1120 before) + Leo's site branch leo-1209 on top: no passwordless
+# sudo (memguard as a systemd --user unit, linger on; drop_caches + compact_memory through two narrow sudoers rules), Gloo/TP/NCCL
+# on ring0, no GLP, the stock 6.17 4K kernel at 1M ctx / 16 seqs / KV 10.5 GiB. ~/src/spark-ds41f on all four; origin = a local
+# bare mirror ~/git/spark-ds41f.git on each node (f31f's remote `upstream` = GitHub; push leo-1209 to the workers' mirrors, then
+# `cluster sync --apply`). Weights in ~/hf-dsv41/hub on every node (config/cluster.json "model"). Image spark-ds41f:1209 built
+# here (bin/spark build image --apply) and copied by `cluster sync`. Serves 0.0.0.0:8888 with NO auth, served name
+# deepseek-v4.1-flash: jspark3-api-guard (nft) is the access control.
+# Bench 2026-12-15 (1214): c1 structured 210 / code 163 / prose 104 tok/s, 4x prose 329 / code 494, 16x prose 859 aggregate,
+# prefill ~8.0-8.9k tok/s 32K-128K (1017 on 1209, 2026-12-10: 201 / 147 / 112, 347 / 503, 945, ~8.5-8.7k).
 DS41F_DIR := $(HOME)/src/spark-ds41f
 DS41F := cd $(DS41F_DIR) && env -u GITHUB_TOKEN -u GH_TOKEN -u HF_TOKEN bin/spark --cluster-config config/cluster.json
 
-ds41f-tp4: ## Launch DeepSeek-V4.1-Flash-1017 on spark-ds41f (vLLM) on FOUR nodes (switchless ring, 1M ctx, 16 at once, :8888 no auth behind jspark3-api-guard, served deepseek-v4.1-flash; boot ~3 min warm, ~25 min after a JIT cache clear)
+ds41f-tp4: ## Launch DeepSeek-V4.1-Flash-1214 on spark-ds41f (vLLM) on FOUR nodes (switchless ring, 1M ctx, 16 at once, :8888 no auth behind jspark3-api-guard, served deepseek-v4.1-flash; boot ~3 min warm, ~25 min after a JIT cache clear)
 	@systemctl is-active --quiet jspark3-api-guard || { echo "jspark3-api-guard is not active: :8888 would be open to the LAN"; exit 1; }
 	@other=$$(docker ps --format '{{.Names}}' | grep -v '^spark-ds41f$$'); [ -z "$$other" ] || { echo "another lane runs on the head ($$other): make stop first"; exit 1; }
 	@for w in $(WORKERS4); do other=$$(ssh -o BatchMode=yes -o ConnectTimeout=10 $$w "docker ps --format '{{.Names}}'" | grep -v '^spark-ds41f$$'); [ -z "$$other" ] || { echo "another lane runs on $$w ($$other): make stop first"; exit 1; }; done
